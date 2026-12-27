@@ -159,6 +159,42 @@ public sealed class WindowsScreenCaptureService : IScreenCaptureService, IDispos
             OutputPath: dir);
     }
 
+    public byte[]? CapturePreviewJpeg(int maxWidth = 960, long quality = 65)
+    {
+        try
+        {
+            using var full = CapturePrimaryScreenBitmap();
+            int targetW = full.Width > maxWidth ? maxWidth : full.Width;
+            int targetH = full.Width > maxWidth
+                ? Math.Max(1, (int)Math.Round(full.Height * (maxWidth / (double)full.Width)))
+                : full.Height;
+
+            using var resized = new Bitmap(targetW, targetH, PixelFormat.Format24bppRgb);
+            using (var g = Graphics.FromImage(resized))
+            {
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+                g.DrawImage(full, 0, 0, targetW, targetH);
+            }
+
+            ImageCodecInfo? jpegCodec = ImageCodecInfo.GetImageEncoders()
+                .FirstOrDefault(c => c.FormatID == ImageFormat.Jpeg.Guid);
+            if (jpegCodec is null)
+            {
+                return null;
+            }
+
+            using var encoderParams = new EncoderParameters(1);
+            encoderParams.Param[0] = new EncoderParameter(Encoder.Quality, Math.Clamp(quality, 30L, 90L));
+            using var ms = new MemoryStream();
+            resized.Save(ms, jpegCodec, encoderParams);
+            return ms.ToArray();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     private static Bitmap CapturePrimaryScreenBitmap()
     {
         Rectangle bounds = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1280, 720);

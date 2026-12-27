@@ -108,6 +108,18 @@ public sealed class PairingRateLimiter
         return _failuresByIp.TryGetValue(remoteIp, out var list) && list.Count >= MaxFailuresPerIpPerWindow;
     }
 
+    public int GetRemainingCooldownSeconds(string remoteIp)
+    {
+        PruneIp(remoteIp);
+        if (!_failuresByIp.TryGetValue(remoteIp, out var list) || list.Count < MaxFailuresPerIpPerWindow)
+        {
+            return 0;
+        }
+        DateTimeOffset oldest = list.Min();
+        TimeSpan remaining = (oldest + IpWindow) - _clock.UtcNow;
+        return Math.Max(1, (int)Math.Ceiling(remaining.TotalSeconds));
+    }
+
     public void RecordFailure(string remoteIp)
     {
         PruneIp(remoteIp);
@@ -137,6 +149,7 @@ public sealed class PairingRateLimiter
 public interface IConnectionSender
 {
     Task SendTextAsync(string json, CancellationToken cancellationToken);
+    Task SendBinaryAsync(ReadOnlyMemory<byte> frame, CancellationToken cancellationToken) => Task.CompletedTask;
     Task CloseAsync(string reason, CancellationToken cancellationToken);
 }
 
@@ -150,5 +163,6 @@ public sealed record SessionSnapshot(
     DateTimeOffset? PairingExpiresAtUtc,
     string? PairingTokenBase64Url,
     bool IsRecording = false,
-    string? ActiveRecordingPath = null
+    string? ActiveRecordingPath = null,
+    bool IsPreviewActive = false
 );

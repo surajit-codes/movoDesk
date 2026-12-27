@@ -50,12 +50,16 @@ public enum MediaAction
     Stop,
     VolUp,
     VolDown,
-    Mute
+    Mute,
+    MicMute,
+    BrightnessUp,
+    BrightnessDown
 }
 
 public enum SystemAction
 {
-    LockScreen
+    LockScreen,
+    SleepPc
 }
 
 public sealed record InputResult(bool Succeeded, string? ErrorCode = null, string? Message = null)

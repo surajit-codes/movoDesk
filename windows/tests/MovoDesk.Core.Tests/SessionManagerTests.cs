@@ -87,7 +87,7 @@ public sealed class SessionManagerTests
         string sid1 = mgr.RegisterSession("192.168.1.10", s1);
         await mgr.HandleTextMessageAsync(sid1, Envelope(1, "session.hello", new { deviceId = "d1", deviceName = "Phone", major = 1 }), default);
         await mgr.HandleTextMessageAsync(sid1, Envelope(2, "pair.request", new { publicKeySpki = spki, pairToken = w1.TokenBase64Url }), default);
-        Assert.Contains(s1.Sent, m => m.Type == "error" && m.Payload.GetProperty("code").GetString() == "PAIR_TOKEN_INVALID");
+        Assert.Contains(s1.Sent, m => m.Type == "error" && m.Payload.GetProperty("code").GetString() == "PAIRING_CLOSED");
         Assert.True(s1.Closed);
 
         // 2. Valid token consumed once; second attempt rejected

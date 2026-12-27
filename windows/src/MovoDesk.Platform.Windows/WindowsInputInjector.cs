@@ -145,6 +145,19 @@ public sealed class WindowsInputInjector : IInputInjector
 
     public InputResult Media(MediaAction action)
     {
+        if (action == MediaAction.MicMute)
+        {
+            return WindowsSystemControls.ToggleMicMute();
+        }
+        if (action == MediaAction.BrightnessUp)
+        {
+            return WindowsSystemControls.AdjustBrightness(+10);
+        }
+        if (action == MediaAction.BrightnessDown)
+        {
+            return WindowsSystemControls.AdjustBrightness(-10);
+        }
+
         ushort vk = action switch
         {
             MediaAction.PlayPause => 0xB3, // VK_MEDIA_PLAY_PAUSE
@@ -167,6 +180,9 @@ public sealed class WindowsInputInjector : IInputInjector
         SystemAction.LockScreen => Win32Native.LockWorkStation()
             ? InputResult.Ok
             : InputResult.Failed("SYSTEM_ERROR", $"LockWorkStation failed (error {Marshal.GetLastWin32Error()})."),
+        SystemAction.SleepPc => Win32Native.SetSuspendState(false, false, false)
+            ? InputResult.Ok
+            : InputResult.Failed("SYSTEM_ERROR", $"SetSuspendState failed (error {Marshal.GetLastWin32Error()})."),
         _ => InputResult.Failed("CAPABILITY_UNSUPPORTED", $"Unsupported system action: {action}.")
     };
 
@@ -231,18 +247,26 @@ public sealed class WindowsInputInjector : IInputInjector
         }
     };
 
-    private static Win32Native.INPUT VirtualKeyInput(ushort vk, bool keyUp, bool extended) => new()
+    private static Win32Native.INPUT VirtualKeyInput(ushort vk, bool keyUp, bool extended)
     {
-        type = Win32Native.INPUT_KEYBOARD,
-        u = new Win32Native.InputUnion
+        // Include hardware scan code alongside wVk + KEYEVENTF_EXTENDEDKEY so VK_LWIN (0x5B)
+        // and Win chords register reliably across the shell and full-screen apps.
+        ushort scan = (ushort)Win32Native.MapVirtualKey(vk, Win32Native.MAPVK_VK_TO_VSC);
+        bool isExtended = extended || vk is 0x5B or 0x5C;
+        return new()
         {
-            ki = new Win32Native.KEYBDINPUT
+            type = Win32Native.INPUT_KEYBOARD,
+            u = new Win32Native.InputUnion
             {
-                wVk = vk,
-                dwFlags = (extended ? Win32Native.KEYEVENTF_EXTENDEDKEY : 0) | (keyUp ? Win32Native.KEYEVENTF_KEYUP : 0)
+                ki = new Win32Native.KEYBDINPUT
+                {
+                    wVk = vk,
+                    wScan = scan,
+                    dwFlags = (isExtended ? Win32Native.KEYEVENTF_EXTENDEDKEY : 0) | (keyUp ? Win32Native.KEYEVENTF_KEYUP : 0)
+                }
             }
-        }
-    };
+        };
+    }
 
     private static IEnumerable<ushort> GetModifierVirtualKeys(ModifierMask modifiers)
     {

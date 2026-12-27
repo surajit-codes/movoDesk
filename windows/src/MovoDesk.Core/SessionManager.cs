@@ -10,6 +10,10 @@ namespace MovoDesk.Core;
 /// </summary>
 public sealed class SessionManager
 {
+    public const long DefaultMaxUploadBytes = 10L * 1024 * 1024 * 1024; // 10 GB default LAN upload cap
+    public long MaxUploadBytes { get; set; } = DefaultMaxUploadBytes;
+    public const byte ScreenPreviewOpcode = 0x10;
+    public static readonly TimeSpan UploadTokenTtl = TimeSpan.FromSeconds(120);
     public static readonly TimeSpan PairingWindowDuration = TimeSpan.FromSeconds(120);
     public static readonly TimeSpan UnauthTimeout = TimeSpan.FromSeconds(10);
     public static readonly TimeSpan ApprovalTimeout = TimeSpan.FromSeconds(30);
@@ -27,11 +31,22 @@ public sealed class SessionManager
     private readonly Func<string, bool>? _allowPreemptCallback;
 
     private readonly Dictionary<string, SessionContext> _sessions = [];
+    private readonly Dictionary<string, PendingUploadToken> _uploadTokens = [];
+    private CancellationTokenSource? _previewCts;
     private string? _activeAuthenticatedSessionId;
     private ActivePairingWindow? _pairingWindow;
 
     public event Action<SessionSnapshot>? SnapshotChanged;
     public event Action<PairingApprovalRequest>? PairingApprovalRequested;
+    public event Action<string>? CursorStyleChanged;
+    public event Action<string, string, long>? FileReceived;
+    public event Action<string>? CaptureConsentNeeded;
+    public event Action<string, string>? ScreenshotSaved;
+    public event Action<string>? LaunchUrlRequested;
+    public event Action<string>? ClipboardTextReceived;
+    public event Action<byte[]>? ClipboardImageReceived;
+    public Func<string, Task<ClipboardWriteResult>>? ClipboardTextWriter { get; set; }
+    public Func<byte[], Task<ClipboardWriteResult>>? ClipboardImageWriter { get; set; }
 
     public SessionManager(
         IHostIdentityProvider hostIdentity,
@@ -78,7 +93,8 @@ public sealed class SessionManager
                 PairingExpiresAtUtc: _pairingWindow?.ExpiresAtUtc,
                 PairingTokenBase64Url: _pairingWindow is { TokenConsumed: false } ? _pairingWindow.TokenBase64Url : null,
                 IsRecording: _captureService?.IsRecording ?? false,
-                ActiveRecordingPath: _captureService?.ActiveRecordingPath
+                ActiveRecordingPath: _captureService?.ActiveRecordingPath,
+                IsPreviewActive: _previewCts is not null
             );
         }
     }
@@ -196,6 +212,12 @@ public sealed class SessionManager
             case "media.action":
                 await HandleAuthenticatedControlInputAsync(ctx, () => DispatchMediaAction(ctx, env.Payload), ct);
                 break;
+            case "media.launch_app":
+                await HandleLaunchAppAsync(ctx, env, ct);
+                break;
+            case "media.launch_url":
+                await HandleLaunchUrlAsync(ctx, env, ct);
+                break;
             case "system.action":
                 await HandleAuthenticatedControlInputAsync(ctx, () => DispatchSystemAction(ctx, env.Payload), ct);
                 break;
@@ -207,6 +229,33 @@ public sealed class SessionManager
                 break;
             case "capture.record_stop":
                 await HandleRecordStopAsync(ctx, env, ct);
+                break;
+            case "capture.preview_start":
+                await HandlePreviewStartAsync(ctx, env, ct);
+                break;
+            case "capture.preview_stop":
+                await HandlePreviewStopAsync(ctx, env, ct);
+                break;
+            case "file.upload_init":
+                await HandleFileUploadInitAsync(ctx, env, ct);
+                break;
+            case "clipboard.text":
+                await HandleClipboardTextAsync(ctx, env, ct);
+                break;
+            case "clipboard.image_init":
+                await HandleClipboardImageInitAsync(ctx, env, ct);
+                break;
+            case "session.cursor_style":
+                if (ctx.State == SessionState.Authenticated &&
+                    env.Payload.TryGetProperty("style", out var styleEl) &&
+                    styleEl.ValueKind == JsonValueKind.String)
+                {
+                    string style = (styleEl.GetString() ?? "system").ToLowerInvariant();
+                    if (style is "system" or "aero" or "crosshair" or "dot")
+                    {
+                        CursorStyleChanged?.Invoke(style);
+                    }
+                }
                 break;
             default:
                 if (ctx.State != SessionState.Authenticated)
@@ -381,9 +430,17 @@ public sealed class SessionManager
         if (wasActive)
         {
             _inputTracker.ReleaseAll(sessionId);
+            StopPreviewInternal();
             if (_captureService is { IsRecording: true })
             {
                 _captureService.StopRecording();
+            }
+            lock (_lock)
+            {
+                foreach (var kv in _uploadTokens.Where(kv => kv.Value.SessionId == sessionId).ToList())
+                {
+                    _uploadTokens.Remove(kv.Key);
+                }
             }
         }
 
@@ -433,6 +490,11 @@ public sealed class SessionManager
         {
             caps.Add("screen_recording");
         }
+        if (_captureService is not null && _captureConsent.AllowScreenPreview)
+        {
+            caps.Add("screen_preview");
+        }
+        caps.Add("file_transfer");
 
         await SendEnvelopeAsync(ctx, "session.hello_ack", env.Id, new
         {
@@ -476,17 +538,23 @@ public sealed class SessionManager
             return;
         }
 
+        int retryAfterSeconds = 0;
         lock (_lock)
         {
             ExpirePairingWindowIfNeeded_Locked();
             if (_rateLimiter.IsIpBlocked(ctx.RemoteIp))
             {
-                _ = SendErrorAsync(ctx.SessionId, "RATE_LIMITED", "Too many failed pairing attempts from this IP.", fatal: true, ct);
-                _ = CleanupSessionAsync(ctx.SessionId, "RATE_LIMITED", ct);
-                return;
+                retryAfterSeconds = _rateLimiter.GetRemainingCooldownSeconds(ctx.RemoteIp);
+                goto RateLimited;
             }
 
-            if (_pairingWindow is null || _pairingWindow.TokenConsumed ||
+            if (_pairingWindow is null)
+            {
+                // Pairing mode is simply OFF — inform cleanly without burning the failed-token rate limit.
+                goto PairingClosed;
+            }
+
+            if (_pairingWindow.TokenConsumed ||
                 !CryptographicOperations.FixedTimeEquals(_pairingWindow.TokenBytes, suppliedToken))
             {
                 RecordPairingFailure_Locked(ctx.RemoteIp);
@@ -503,6 +571,16 @@ public sealed class SessionManager
                 ctx.SessionId, ctx.DeviceId ?? "unknown", deviceName, "QR", null, ctx.RemoteIp));
             return;
         }
+
+    RateLimited:
+        await SendErrorAsync(ctx.SessionId, "RATE_LIMITED", $"Too many failed pairing attempts from this IP. Try again in ~{retryAfterSeconds}s or restart Pairing Mode on Windows.", fatal: true, ct);
+        await CleanupSessionAsync(ctx.SessionId, "RATE_LIMITED", ct);
+        return;
+
+    PairingClosed:
+        await SendErrorAsync(ctx.SessionId, "PAIRING_CLOSED", "Pairing mode is turned off on Windows. Click 'Start Pairing Mode' on your PC first.", fatal: true, ct);
+        await CleanupSessionAsync(ctx.SessionId, "PAIRING_CLOSED", ct);
+        return;
 
     TokenInvalid:
         await SendErrorAsync(ctx.SessionId, "PAIR_TOKEN_INVALID", "Pairing token is invalid, expired, or already used.", fatal: true, ct);
@@ -543,17 +621,19 @@ public sealed class SessionManager
 
         byte[] hostNonce = RandomNumberGenerator.GetBytes(32);
         string sasCode;
+        int retryAfterSeconds = 0;
 
         lock (_lock)
         {
             ExpirePairingWindowIfNeeded_Locked();
             if (_rateLimiter.IsIpBlocked(ctx.RemoteIp))
             {
+                retryAfterSeconds = _rateLimiter.GetRemainingCooldownSeconds(ctx.RemoteIp);
                 goto RateLimited;
             }
             if (_pairingWindow is null)
             {
-                RecordPairingFailure_Locked(ctx.RemoteIp);
+                // Pairing mode is OFF — inform the user without burning the 3/IP/60s attack limiter.
                 goto PairingClosed;
             }
 
@@ -585,12 +665,12 @@ public sealed class SessionManager
         return;
 
     RateLimited:
-        await SendErrorAsync(ctx.SessionId, "RATE_LIMITED", "Too many failed pairing attempts from this IP.", fatal: true, ct);
+        await SendErrorAsync(ctx.SessionId, "RATE_LIMITED", $"Too many failed pairing attempts from this IP. Try again in ~{retryAfterSeconds}s or restart Pairing Mode on Windows.", fatal: true, ct);
         await CleanupSessionAsync(ctx.SessionId, "RATE_LIMITED", ct);
         return;
 
     PairingClosed:
-        await SendErrorAsync(ctx.SessionId, "PAIR_TOKEN_INVALID", "Pairing mode is not active on host.", fatal: true, ct);
+        await SendErrorAsync(ctx.SessionId, "PAIRING_CLOSED", "Pairing mode is turned off on Windows. Click 'Start Pairing Mode' on your PC first.", fatal: true, ct);
         await CleanupSessionAsync(ctx.SessionId, "PAIRING_CLOSED", ct);
     }
 
@@ -874,7 +954,8 @@ public sealed class SessionManager
         }
         if (_captureService is null || !_captureConsent.AllowScreenshotCapture)
         {
-            await SendErrorAsync(ctx.SessionId, "CAPABILITY_UNSUPPORTED", "Screenshot capture is disabled on the Windows host (enable consent first).", fatal: false, ct);
+            CaptureConsentNeeded?.Invoke("screenshot");
+            await SendErrorAsync(ctx.SessionId, "CAPABILITY_UNSUPPORTED", "Enable Screenshot permission on your Windows MovoDesk app (Consent & Diagnostics).", fatal: false, ct);
             return;
         }
 
@@ -885,6 +966,7 @@ public sealed class SessionManager
             return;
         }
 
+        ScreenshotSaved?.Invoke(result.FileName ?? "screenshot.png", result.Directory ?? "");
         await SendEnvelopeAsync(ctx, "capture.screenshot_ack", env.Id, new
         {
             saved = true,
@@ -904,7 +986,8 @@ public sealed class SessionManager
         }
         if (_captureService is null || !_captureConsent.AllowScreenRecording)
         {
-            await SendErrorAsync(ctx.SessionId, "CAPABILITY_UNSUPPORTED", "Screen recording is disabled on the Windows host (enable consent first).", fatal: false, ct);
+            CaptureConsentNeeded?.Invoke("recording");
+            await SendErrorAsync(ctx.SessionId, "CAPABILITY_UNSUPPORTED", "Enable Screen Recording permission on your Windows MovoDesk app (Consent & Diagnostics).", fatal: false, ct);
             return;
         }
 
@@ -948,6 +1031,348 @@ public sealed class SessionManager
         RaiseSnapshotChanged();
     }
 
+    public void StopPreview()
+    {
+        StopPreviewInternal();
+        RaiseSnapshotChanged();
+    }
+
+    private void StopPreviewInternal()
+    {
+        CancellationTokenSource? cts;
+        lock (_lock)
+        {
+            cts = _previewCts;
+            _previewCts = null;
+        }
+        if (cts is not null)
+        {
+            cts.Cancel();
+            cts.Dispose();
+        }
+    }
+
+    public bool ConsumeUploadToken(string token, out string sanitizedFileName, out long maxBytes)
+    {
+        lock (_lock)
+        {
+            DateTimeOffset now = _clock.UtcNow;
+            foreach (var expired in _uploadTokens.Where(kv => now >= kv.Value.ExpiresAtUtc).Select(kv => kv.Key).ToList())
+            {
+                _uploadTokens.Remove(expired);
+            }
+
+            if (_uploadTokens.Remove(token, out var entry) &&
+                _activeAuthenticatedSessionId == entry.SessionId)
+            {
+                sanitizedFileName = entry.SanitizedFileName;
+                maxBytes = entry.MaxBytes;
+                return true;
+            }
+        }
+        sanitizedFileName = "";
+        maxBytes = 0;
+        return false;
+    }
+
+    public void NotifyFileReceived(string fileName, string savedPath, long bytes)
+    {
+        FileReceived?.Invoke(fileName, savedPath, bytes);
+    }
+
+    private async Task HandlePreviewStartAsync(SessionContext ctx, ControlEnvelope env, CancellationToken ct)
+    {
+        if (ctx.State != SessionState.Authenticated)
+        {
+            await SendErrorAsync(ctx.SessionId, "UNAUTHENTICATED", "Live screen view requires authentication.", fatal: true, ct);
+            await CleanupSessionAsync(ctx.SessionId, "UNAUTHENTICATED", ct);
+            return;
+        }
+        if (_captureService is null || !_captureConsent.AllowScreenPreview)
+        {
+            CaptureConsentNeeded?.Invoke("preview");
+            await SendErrorAsync(ctx.SessionId, "CAPABILITY_UNSUPPORTED", "Enable Live Screen Preview permission on your Windows MovoDesk app (Consent & Diagnostics).", fatal: false, ct);
+            return;
+        }
+
+        StopPreviewInternal();
+        var cts = new CancellationTokenSource();
+        lock (_lock)
+        {
+            _previewCts = cts;
+        }
+
+        await SendEnvelopeAsync(ctx, "capture.preview_state", env.Id, new { active = true }, ct);
+        RaiseSnapshotChanged();
+
+        _ = Task.Run(async () =>
+        {
+            var token = cts.Token;
+            try
+            {
+                while (!token.IsCancellationRequested)
+                {
+                    if (!_captureConsent.AllowScreenPreview)
+                    {
+                        break;
+                    }
+                    byte[]? jpeg = _captureService.CapturePreviewJpeg(maxWidth: 960, quality: 62);
+                    if (jpeg is { Length: > 0 })
+                    {
+                        byte[] frame = new byte[1 + jpeg.Length];
+                        frame[0] = ScreenPreviewOpcode;
+                        Buffer.BlockCopy(jpeg, 0, frame, 1, jpeg.Length);
+                        await ctx.Sender.SendBinaryAsync(frame, token);
+                    }
+                    await Task.Delay(100, token); // ~10 FPS throttled preview
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch { }
+            finally
+            {
+                lock (_lock)
+                {
+                    if (ReferenceEquals(_previewCts, cts))
+                    {
+                        _previewCts = null;
+                    }
+                }
+                RaiseSnapshotChanged();
+            }
+        });
+    }
+
+    private async Task HandlePreviewStopAsync(SessionContext ctx, ControlEnvelope env, CancellationToken ct)
+    {
+        if (ctx.State != SessionState.Authenticated)
+        {
+            await SendErrorAsync(ctx.SessionId, "UNAUTHENTICATED", "Live screen view requires authentication.", fatal: true, ct);
+            await CleanupSessionAsync(ctx.SessionId, "UNAUTHENTICATED", ct);
+            return;
+        }
+        StopPreviewInternal();
+        await SendEnvelopeAsync(ctx, "capture.preview_state", env.Id, new { active = false }, ct);
+        RaiseSnapshotChanged();
+    }
+
+    private async Task HandleFileUploadInitAsync(SessionContext ctx, ControlEnvelope env, CancellationToken ct)
+    {
+        if (ctx.State != SessionState.Authenticated)
+        {
+            await SendErrorAsync(ctx.SessionId, "UNAUTHENTICATED", "File transfer requires authentication.", fatal: true, ct);
+            await CleanupSessionAsync(ctx.SessionId, "UNAUTHENTICATED", ct);
+            return;
+        }
+        if (!TryGetRequiredString(env.Payload, "fileName", out string rawName))
+        {
+            await SendErrorAsync(ctx.SessionId, "MALFORMED_FRAME", "file.upload_init requires fileName.", fatal: false, ct);
+            return;
+        }
+        long sizeBytes = env.Payload.TryGetProperty("sizeBytes", out var szEl) && szEl.TryGetInt64(out long s) ? s : -1;
+        if (sizeBytes <= 0 || sizeBytes > MaxUploadBytes)
+        {
+            await SendErrorAsync(ctx.SessionId, "FILE_TOO_LARGE", $"File must be between 1 byte and {MaxUploadBytes / (1024 * 1024)} MB.", fatal: false, ct);
+            return;
+        }
+
+        string safeName = SanitizeFileName(rawName);
+        string token = CryptoTranscripts.ToBase64Url(RandomNumberGenerator.GetBytes(16));
+        lock (_lock)
+        {
+            _uploadTokens[token] = new PendingUploadToken(
+                ctx.SessionId,
+                safeName,
+                sizeBytes,
+                _clock.UtcNow + UploadTokenTtl);
+        }
+
+        await SendEnvelopeAsync(ctx, "file.upload_ready", env.Id, new
+        {
+            uploadToken = token,
+            path = "/api/v1/files",
+            fileName = safeName,
+            maxBytes = sizeBytes
+        }, ct);
+    }
+
+    private static string SanitizeFileName(string rawName)
+    {
+        string name = Path.GetFileName(rawName.Trim());
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            name = $"upload-{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}.bin";
+        }
+        foreach (char c in Path.GetInvalidFileNameChars())
+        {
+            name = name.Replace(c, '_');
+        }
+        return name.Length > 120 ? name[^120..] : name;
+    }
+
+    public async Task PushClipboardTextAsync(string text, CancellationToken ct = default)
+    {
+        if (!_captureConsent.AllowClipboardSync || !ClipboardValidator.IsValidTextPayload(text))
+        {
+            return;
+        }
+        SessionContext? active;
+        lock (_lock)
+        {
+            active = _activeAuthenticatedSessionId is not null && _sessions.TryGetValue(_activeAuthenticatedSessionId, out var c)
+                ? c : null;
+        }
+        if (active is null) return;
+        await SendEnvelopeAsync(active, "clipboard.text", null, new { text }, ct);
+    }
+
+    public async Task PushClipboardImagePngAsync(byte[] pngBytes, CancellationToken ct = default)
+    {
+        if (!_captureConsent.AllowClipboardSync || !ClipboardValidator.IsValidPng(pngBytes))
+        {
+            return;
+        }
+        SessionContext? active;
+        lock (_lock)
+        {
+            active = _activeAuthenticatedSessionId is not null && _sessions.TryGetValue(_activeAuthenticatedSessionId, out var c)
+                ? c : null;
+        }
+        if (active is null) return;
+
+        byte[] frame = new byte[1 + pngBytes.Length];
+        frame[0] = ClipboardValidator.ClipboardImageOpcode;
+        Buffer.BlockCopy(pngBytes, 0, frame, 1, pngBytes.Length);
+        await active.Sender.SendBinaryAsync(frame, ct);
+    }
+
+    public void NotifyClipboardImageReceived(byte[] pngBytes)
+    {
+        if (ClipboardValidator.IsValidPng(pngBytes))
+        {
+            ClipboardImageReceived?.Invoke(pngBytes);
+        }
+    }
+
+    private async Task HandleClipboardTextAsync(SessionContext ctx, ControlEnvelope env, CancellationToken ct)
+    {
+        if (ctx.State != SessionState.Authenticated)
+        {
+            await SendErrorAsync(ctx.SessionId, "UNAUTHENTICATED", "Clipboard sync requires authentication.", fatal: true, ct);
+            await CleanupSessionAsync(ctx.SessionId, "UNAUTHENTICATED", ct);
+            return;
+        }
+        if (!_captureConsent.AllowClipboardSync)
+        {
+            CaptureConsentNeeded?.Invoke("clipboard");
+            const string reason = "Clipboard Sync is OFF on Windows";
+            await SendEnvelopeAsync(ctx, "clipboard.result", env.Id, new { ok = false, kind = "text", bytes = 0, reason }, ct);
+            await SendErrorAsync(ctx.SessionId, "CAPABILITY_UNSUPPORTED", reason, fatal: false, ct);
+            return;
+        }
+        if (!TryGetRequiredString(env.Payload, "text", out string text) || !ClipboardValidator.IsValidTextPayload(text))
+        {
+            const string reason = "Invalid or oversized clipboard text";
+            await SendEnvelopeAsync(ctx, "clipboard.result", env.Id, new { ok = false, kind = "text", bytes = 0, reason }, ct);
+            await SendErrorAsync(ctx.SessionId, "MALFORMED_FRAME", reason, fatal: false, ct);
+            return;
+        }
+
+        ClipboardWriteResult result;
+        if (ClipboardTextWriter is not null)
+        {
+            result = await ClipboardTextWriter(text);
+        }
+        else
+        {
+            ClipboardTextReceived?.Invoke(text);
+            result = new ClipboardWriteResult(true, "text", System.Text.Encoding.UTF8.GetByteCount(text));
+        }
+
+        await SendEnvelopeAsync(ctx, "clipboard.result", env.Id, new
+        {
+            ok = result.Ok,
+            kind = result.Kind,
+            bytes = result.Bytes,
+            reason = result.Reason
+        }, ct);
+        if (result.Ok)
+        {
+            await SendEnvelopeAsync(ctx, "clipboard.ack", env.Id, new { ok = true, kind = "text" }, ct);
+        }
+    }
+
+    private async Task HandleClipboardImageInitAsync(SessionContext ctx, ControlEnvelope env, CancellationToken ct)
+    {
+        if (ctx.State != SessionState.Authenticated)
+        {
+            await SendErrorAsync(ctx.SessionId, "UNAUTHENTICATED", "Clipboard sync requires authentication.", fatal: true, ct);
+            await CleanupSessionAsync(ctx.SessionId, "UNAUTHENTICATED", ct);
+            return;
+        }
+        if (!_captureConsent.AllowClipboardSync)
+        {
+            CaptureConsentNeeded?.Invoke("clipboard");
+            const string reason = "Clipboard Sync is OFF on Windows";
+            await SendEnvelopeAsync(ctx, "clipboard.result", env.Id, new { ok = false, kind = "image", bytes = 0, reason }, ct);
+            await SendErrorAsync(ctx.SessionId, "CAPABILITY_UNSUPPORTED", reason, fatal: false, ct);
+            return;
+        }
+        long sizeBytes = env.Payload.TryGetProperty("sizeBytes", out var szEl) && szEl.TryGetInt64(out long s) ? s : -1;
+        if (sizeBytes <= 0 || sizeBytes > ClipboardValidator.MaxClipboardImageBytes)
+        {
+            await SendErrorAsync(ctx.SessionId, "FILE_TOO_LARGE", "Clipboard PNG must be between 1 byte and 10 MB.", fatal: false, ct);
+            return;
+        }
+        string token = CryptoTranscripts.ToBase64Url(RandomNumberGenerator.GetBytes(16));
+        lock (_lock)
+        {
+            _uploadTokens[token] = new PendingUploadToken(ctx.SessionId, "clipboard.png", sizeBytes, _clock.UtcNow + UploadTokenTtl);
+        }
+        await SendEnvelopeAsync(ctx, "clipboard.image_ready", env.Id, new
+        {
+            uploadToken = token,
+            path = "/api/v1/clipboard",
+            maxBytes = sizeBytes
+        }, ct);
+    }
+
+    private async Task HandleLaunchAppAsync(SessionContext ctx, ControlEnvelope env, CancellationToken ct)
+    {
+        if (ctx.State != SessionState.Authenticated)
+        {
+            await SendErrorAsync(ctx.SessionId, "UNAUTHENTICATED", "Launching apps requires authentication.", fatal: true, ct);
+            await CleanupSessionAsync(ctx.SessionId, "UNAUTHENTICATED", ct);
+            return;
+        }
+        if (!TryGetRequiredString(env.Payload, "appId", out string appId) ||
+            !OttUrlValidator.TryResolveKnownApp(appId, out string url))
+        {
+            await SendErrorAsync(ctx.SessionId, "CAPABILITY_UNSUPPORTED", "App ID is not in the MovoDesk allowlist.", fatal: false, ct);
+            return;
+        }
+        LaunchUrlRequested?.Invoke(url);
+        await SendEnvelopeAsync(ctx, "media.launch_ack", env.Id, new { launched = true, url }, ct);
+    }
+
+    private async Task HandleLaunchUrlAsync(SessionContext ctx, ControlEnvelope env, CancellationToken ct)
+    {
+        if (ctx.State != SessionState.Authenticated)
+        {
+            await SendErrorAsync(ctx.SessionId, "UNAUTHENTICATED", "Launching URLs requires authentication.", fatal: true, ct);
+            await CleanupSessionAsync(ctx.SessionId, "UNAUTHENTICATED", ct);
+            return;
+        }
+        if (!TryGetRequiredString(env.Payload, "url", out string rawUrl) ||
+            !OttUrlValidator.TryValidateHttpsUrl(rawUrl, out string url))
+        {
+            await SendErrorAsync(ctx.SessionId, "MALFORMED_FRAME", "Only valid https:// URLs are allowed.", fatal: false, ct);
+            return;
+        }
+        LaunchUrlRequested?.Invoke(url);
+        await SendEnvelopeAsync(ctx, "media.launch_ack", env.Id, new { launched = true, url }, ct);
+    }
+
     private static bool TryGetRequiredString(JsonElement obj, string propName, out string value)
     {
         if (obj.TryGetProperty(propName, out var el) && el.ValueKind == JsonValueKind.String)
@@ -960,6 +1385,8 @@ public sealed class SessionManager
     }
 
     private void RaiseSnapshotChanged() => SnapshotChanged?.Invoke(GetSnapshot());
+
+    private sealed record PendingUploadToken(string SessionId, string SanitizedFileName, long MaxBytes, DateTimeOffset ExpiresAtUtc);
 
     private sealed class SessionContext(string sessionId, string remoteIp, IConnectionSender sender, DateTimeOffset now)
     {

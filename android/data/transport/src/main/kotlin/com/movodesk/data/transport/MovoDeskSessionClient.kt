@@ -27,11 +27,16 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.BufferedSink
+import okio.ByteString
+import java.io.InputStream
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.CertificateException
@@ -60,8 +65,28 @@ class MovoDeskSessionClient(
     private val _snapshot = MutableStateFlow(ConnectionSnapshot())
     val snapshot: StateFlow<ConnectionSnapshot> = _snapshot.asStateFlow()
 
+    private val _previewFrame = MutableStateFlow<ByteArray?>(null)
+    val previewFrame: StateFlow<ByteArray?> = _previewFrame.asStateFlow()
+
+    var onRemoteClipboardText: ((String) -> Unit)? = null
+    var onRemoteClipboardImagePng: ((ByteArray) -> Unit)? = null
+    var onClipboardAck: ((String) -> Unit)? = null
+    var onClipboardResult: ((com.movodesk.domain.ClipboardResult) -> Unit)? = null
+    private var pendingClipboardPng: ByteArray? = null
+    @Volatile
+    private var pendingPasteAfterAck: Boolean = false
+
     private val random = SecureRandom()
     private val observedCertSha256 = AtomicReference<ByteArray?>(null)
+    private var activeHttpClient: OkHttpClient? = null
+    private var pendingUpload: PendingUpload? = null
+
+    private data class PendingUpload(
+        val fileName: String,
+        val contentType: String,
+        val sizeBytes: Long,
+        val openStream: () -> InputStream?
+    )
 
     private var webSocket: WebSocket? = null
     private var heartbeatJob: Job? = null
@@ -155,6 +180,43 @@ class MovoDeskSessionClient(
         sendControl("media.action", buildJsonObject { put("action", action) })
     }
 
+    fun launchApp(appId: String) {
+        if (_snapshot.value.state != SessionState.AUTHENTICATED) return
+        sendControl("media.launch_app", buildJsonObject { put("appId", appId) })
+    }
+
+    fun launchUrl(url: String) {
+        if (_snapshot.value.state != SessionState.AUTHENTICATED) return
+        sendControl("media.launch_url", buildJsonObject { put("url", url) })
+    }
+
+    fun sendClipboardText(text: String, pasteAfterAck: Boolean = false) {
+        if (_snapshot.value.state != SessionState.AUTHENTICATED) {
+            onClipboardResult?.invoke(com.movodesk.domain.ClipboardResult(false, "text", 0L, "Not connected to Windows PC"))
+            return
+        }
+        if (!com.movodesk.domain.ClipboardValidation.isValidText(text)) {
+            onClipboardResult?.invoke(com.movodesk.domain.ClipboardResult(false, "text", text.encodeToByteArray().size.toLong(), "Clipboard text empty or exceeds 48 KB"))
+            return
+        }
+        pendingPasteAfterAck = pasteAfterAck
+        sendControl("clipboard.text", buildJsonObject { put("text", text) })
+    }
+
+    fun sendClipboardImagePng(pngBytes: ByteArray, pasteAfterAck: Boolean = false) {
+        if (_snapshot.value.state != SessionState.AUTHENTICATED) {
+            onClipboardResult?.invoke(com.movodesk.domain.ClipboardResult(false, "image", 0L, "Not connected to Windows PC"))
+            return
+        }
+        if (!com.movodesk.domain.ClipboardValidation.isValidPng(pngBytes)) {
+            onClipboardResult?.invoke(com.movodesk.domain.ClipboardResult(false, "image", pngBytes.size.toLong(), "Invalid PNG image or exceeds 10 MB"))
+            return
+        }
+        pendingPasteAfterAck = pasteAfterAck
+        pendingClipboardPng = pngBytes
+        sendControl("clipboard.image_init", buildJsonObject { put("sizeBytes", pngBytes.size.toLong()) })
+    }
+
     fun sendSystemAction(action: String) {
         if (_snapshot.value.state != SessionState.AUTHENTICATED) return
         sendControl("system.action", buildJsonObject { put("action", action) })
@@ -173,6 +235,52 @@ class MovoDeskSessionClient(
     fun stopScreenRecording() {
         if (_snapshot.value.state != SessionState.AUTHENTICATED) return
         sendControl("capture.record_stop", buildJsonObject { })
+    }
+
+    fun sendCursorStyle(style: String) {
+        if (_snapshot.value.state != SessionState.AUTHENTICATED) return
+        sendControl("session.cursor_style", buildJsonObject { put("style", style) })
+    }
+
+    fun startScreenPreview() {
+        if (_snapshot.value.state != SessionState.AUTHENTICATED) return
+        sendControl("capture.preview_start", buildJsonObject { })
+    }
+
+    fun stopScreenPreview() {
+        if (_snapshot.value.state != SessionState.AUTHENTICATED) return
+        sendControl("capture.preview_stop", buildJsonObject { })
+        _previewFrame.value = null
+        _snapshot.value = _snapshot.value.copy(isPreviewActive = false)
+    }
+
+    fun queueFileUpload(
+        fileName: String,
+        contentType: String,
+        sizeBytes: Long,
+        openStream: () -> InputStream?
+    ) {
+        if (_snapshot.value.state != SessionState.AUTHENTICATED) {
+            _snapshot.value = _snapshot.value.copy(fileTransferStatus = "Connect to Windows PC first.")
+            return
+        }
+        if (sizeBytes <= 0L || sizeBytes > 10L * 1024L * 1024L * 1024L) {
+            _snapshot.value = _snapshot.value.copy(fileTransferStatus = "File must be between 1 B and 10 GB.")
+            return
+        }
+        pendingUpload = PendingUpload(fileName, contentType, sizeBytes, openStream)
+        _snapshot.value = _snapshot.value.copy(
+            fileTransferStatus = "Preparing upload: $fileName...",
+            uploadProgress = 0f
+        )
+        sendControl(
+            "file.upload_init",
+            buildJsonObject {
+                put("fileName", fileName)
+                put("sizeBytes", sizeBytes)
+                put("contentType", contentType)
+            }
+        )
     }
 
     fun clearWarning() {
@@ -221,6 +329,7 @@ class MovoDeskSessionClient(
 
         val expectedFpBytes = expectedCertFpB64?.let { CryptoTranscripts.fromBase64Url(it) }
         val client = buildTlsPinnedClient(expectedFpBytes)
+        activeHttpClient = client
         val request = Request.Builder().url("wss://$endpoint/ws/v1").build()
 
         webSocket = client.newWebSocket(request, object : WebSocketListener() {
@@ -243,6 +352,19 @@ class MovoDeskSessionClient(
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 handleControlMessage(text)
+            }
+
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                if (bytes.size <= 1) return
+                when (bytes[0]) {
+                    0x10.toByte() -> _previewFrame.value = bytes.substring(1).toByteArray()
+                    0x11.toByte() -> {
+                        val png = bytes.substring(1).toByteArray()
+                        if (com.movodesk.domain.ClipboardValidation.isValidPng(png)) {
+                            onRemoteClipboardImagePng?.invoke(png)
+                        }
+                    }
+                }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -398,13 +520,151 @@ class MovoDeskSessionClient(
                 )
             }
 
+            "capture.preview_state" -> {
+                val active = env.payload["active"]?.jsonPrimitive?.content?.toBoolean() ?: false
+                if (!active) _previewFrame.value = null
+                _snapshot.value = _snapshot.value.copy(
+                    isPreviewActive = active,
+                    captureStatus = if (active) "Live PC screen preview active" else "Screen preview stopped"
+                )
+            }
+
+            "file.upload_ready" -> {
+                val token = env.payload["uploadToken"]?.jsonPrimitive?.content ?: return
+                val path = env.payload["path"]?.jsonPrimitive?.content ?: "/api/v1/files"
+                val upload = pendingUpload ?: return
+                pendingUpload = null
+                performHttpsUpload(upload, token, path)
+            }
+
+            "clipboard.text" -> {
+                val text = env.payload["text"]?.jsonPrimitive?.content ?: return
+                onRemoteClipboardText?.invoke(text)
+            }
+
+            "clipboard.result" -> {
+                val ok = env.payload["ok"]?.jsonPrimitive?.content?.toBoolean() ?: false
+                val kind = env.payload["kind"]?.jsonPrimitive?.content ?: "text"
+                val bytes = env.payload["bytes"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
+                val reason = env.payload["reason"]?.jsonPrimitive?.content
+                val result = com.movodesk.domain.ClipboardResult(ok, kind, bytes, reason)
+                val msg = com.movodesk.domain.ClipboardValidation.formatResultMessage(result)
+                val shouldPaste = pendingPasteAfterAck
+                pendingPasteAfterAck = false
+                if (ok && shouldPaste) {
+                    sendKey("V", action = "press", modifiers = 1)
+                }
+                onClipboardResult?.invoke(result)
+                onClipboardAck?.invoke(msg)
+                _snapshot.value = _snapshot.value.copy(
+                    statusMessage = msg
+                )
+            }
+
+            "clipboard.ack" -> {
+                // Kept for backward compatibility with older hosts that do not emit clipboard.result
+                val kind = env.payload["kind"]?.jsonPrimitive?.content ?: "text"
+                val msg = "Sent $kind to PC — press Ctrl+V"
+                _snapshot.value = _snapshot.value.copy(
+                    statusMessage = msg
+                )
+            }
+
+            "clipboard.image_ready" -> {
+                val token = env.payload["uploadToken"]?.jsonPrimitive?.content ?: return
+                val path = env.payload["path"]?.jsonPrimitive?.content ?: "/api/v1/clipboard"
+                val png = pendingClipboardPng ?: return
+                pendingClipboardPng = null
+                performHttpsUpload(
+                    PendingUpload("clipboard.png", "image/png", png.size.toLong()) { png.inputStream() },
+                    token,
+                    path
+                )
+            }
+
             "error" -> {
                 val code = env.payload["code"]?.jsonPrimitive?.content ?: "ERROR"
                 val msg = env.payload["message"]?.jsonPrimitive?.content ?: code
-                val warning = if (code == "UIPI_BLOCKED" || code == "SESSION_BUSY") code else _snapshot.value.warningCode
+                val warning = if (code == "UIPI_BLOCKED" || code == "SESSION_BUSY" || code == "RATE_LIMITED" || code == "PAIRING_CLOSED" || code == "CAPABILITY_UNSUPPORTED") {
+                    code
+                } else {
+                    _snapshot.value.warningCode
+                }
+                val capMsg = if (code == "CAPABILITY_UNSUPPORTED" &&
+                    (msg.contains("Screenshot", true) || msg.contains("Recording", true) || msg.contains("Preview", true) || msg.contains("Clipboard", true))
+                ) {
+                    msg
+                } else {
+                    _snapshot.value.captureStatus
+                }
+                if (code == "CAPABILITY_UNSUPPORTED" && msg.contains("Clipboard", true)) {
+                    pendingPasteAfterAck = false
+                    onClipboardResult?.invoke(com.movodesk.domain.ClipboardResult(false, "clipboard", 0L, msg))
+                    onClipboardAck?.invoke(msg)
+                }
                 _snapshot.value = _snapshot.value.copy(
                     warningCode = warning,
+                    captureStatus = capMsg,
                     statusMessage = "$code: $msg"
+                )
+            }
+        }
+    }
+
+    private fun performHttpsUpload(upload: PendingUpload, token: String, path: String) {
+        val client = activeHttpClient ?: return
+        val endpoint = activeEndpoint
+        scope.launch {
+            try {
+                val mediaType = upload.contentType.toMediaTypeOrNull() ?: "application/octet-stream".toMediaTypeOrNull()
+                val body = object : RequestBody() {
+                    override fun contentType() = mediaType
+                    override fun contentLength() = upload.sizeBytes
+                    override fun writeTo(sink: BufferedSink) {
+                        val stream = upload.openStream() ?: throw IllegalStateException("Cannot open selected file.")
+                        stream.use { input ->
+                            val buf = ByteArray(256 * 1024) // 256 KiB streaming chunk (zero full-file RAM buffer)
+                            var sent = 0L
+                            var lastReport = 0L
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                sink.write(buf, 0, read)
+                                sent += read
+                                if (sent - lastReport >= 128 * 1024 || sent == upload.sizeBytes) {
+                                    lastReport = sent
+                                    val frac = (sent.toFloat() / upload.sizeBytes.toFloat()).coerceIn(0f, 1f)
+                                    _snapshot.value = _snapshot.value.copy(uploadProgress = frac)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                val request = Request.Builder()
+                    .url("https://$endpoint$path")
+                    .header("X-MovoDesk-Upload-Token", token)
+                    .header("X-MovoDesk-File-Name", upload.fileName)
+                    .put(body)
+                    .build()
+
+                client.newCall(request).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        _snapshot.value = _snapshot.value.copy(
+                            fileTransferStatus = "Sent to PC: ${upload.fileName} (Downloads\\MovoDesk\\)",
+                            uploadProgress = null
+                        )
+                    } else {
+                        _snapshot.value = _snapshot.value.copy(
+                            fileTransferStatus = "Upload failed (HTTP ${resp.code}): ${resp.message}",
+                            uploadProgress = null
+                        )
+                    }
+                }
+            } catch (ex: Exception) {
+                _snapshot.value = _snapshot.value.copy(
+                    fileTransferStatus = "Upload error: ${ex.message}",
+                    uploadProgress = null
                 )
             }
         }

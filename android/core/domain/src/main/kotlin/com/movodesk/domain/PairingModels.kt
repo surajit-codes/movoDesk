@@ -58,7 +58,10 @@ data class ConnectionSnapshot(
     val warningCode: String? = null,
     val statusMessage: String = "Disconnected",
     val isRecording: Boolean = false,
-    val captureStatus: String? = null
+    val isPreviewActive: Boolean = false,
+    val captureStatus: String? = null,
+    val fileTransferStatus: String? = null,
+    val uploadProgress: Float? = null
 )
 
 object ReconnectBackoff {

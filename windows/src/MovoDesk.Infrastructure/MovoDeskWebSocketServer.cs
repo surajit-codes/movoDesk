@@ -45,7 +45,7 @@ public sealed class MovoDeskWebSocketServer : IAsyncDisposable
             {
                 listen.UseHttps(_hostIdentity.TlsCertificate);
             });
-            options.Limits.MaxRequestBodySize = ProtocolConstants.MaxJsonFrameBytes;
+            options.Limits.MaxRequestBodySize = SessionManager.DefaultMaxUploadBytes;
         });
 
         var app = builder.Build();
@@ -55,6 +55,8 @@ public sealed class MovoDeskWebSocketServer : IAsyncDisposable
         });
 
         app.Map("/ws/v1", HandleWebSocketRequestAsync);
+        app.MapPut("/api/v1/files", HandleFileUploadAsync);
+        app.MapPut("/api/v1/clipboard", HandleClipboardUploadAsync);
 
         await app.StartAsync(ct);
         _app = app;
@@ -69,6 +71,139 @@ public sealed class MovoDeskWebSocketServer : IAsyncDisposable
             await app.StopAsync(ct);
             await app.DisposeAsync();
         }
+    }
+
+    private async Task HandleClipboardUploadAsync(HttpContext context)
+    {
+        string token = context.Request.Headers["X-MovoDesk-Upload-Token"].ToString();
+        if (string.IsNullOrWhiteSpace(token) ||
+            !_sessionManager.ConsumeUploadToken(token, out _, out long maxBytes))
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            await context.Response.WriteAsync("Invalid or expired clipboard upload token.");
+            return;
+        }
+
+        long cap = Math.Min(maxBytes, ClipboardValidator.MaxClipboardImageBytes);
+        using var ms = new MemoryStream();
+        byte[] buf = new byte[64 * 1024];
+        int read;
+        while ((read = await context.Request.Body.ReadAsync(buf, context.RequestAborted)) > 0)
+        {
+            if (ms.Length + read > cap)
+            {
+                context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+                await context.Response.WriteAsync("Clipboard image exceeds 10 MB limit.");
+                return;
+            }
+            ms.Write(buf, 0, read);
+        }
+
+        byte[] pngBytes = ms.ToArray();
+        if (!ClipboardValidator.IsValidPng(pngBytes))
+        {
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            await context.Response.WriteAsync("Expected valid PNG image payload.");
+            return;
+        }
+
+        _sessionManager.NotifyClipboardImageReceived(pngBytes);
+        context.Response.StatusCode = StatusCodes.Status200OK;
+        await context.Response.WriteAsJsonAsync(new { synced = true, bytes = pngBytes.Length });
+    }
+
+    private async Task HandleFileUploadAsync(HttpContext context)
+    {
+        string token = context.Request.Headers["X-MovoDesk-Upload-Token"].ToString();
+        if (string.IsNullOrWhiteSpace(token) ||
+            !_sessionManager.ConsumeUploadToken(token, out string sanitizedFileName, out long maxBytes))
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            await context.Response.WriteAsync("Invalid or expired upload token.");
+            return;
+        }
+
+        if (context.Request.ContentLength is long cl && cl > maxBytes)
+        {
+            context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+            await context.Response.WriteAsync("File exceeds declared upload size limit.");
+            return;
+        }
+
+        string dir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            "Downloads",
+            "MovoDesk");
+        Directory.CreateDirectory(dir);
+
+        // Validate free disk space before writing.
+        string? root = Path.GetPathRoot(dir);
+        if (!string.IsNullOrEmpty(root))
+        {
+            long freeBytes = new DriveInfo(root).AvailableFreeSpace;
+            long required = context.Request.ContentLength ?? maxBytes;
+            if (required > freeBytes)
+            {
+                context.Response.StatusCode = StatusCodes.Status507InsufficientStorage;
+                await context.Response.WriteAsync("Insufficient disk space on Windows PC.");
+                return;
+            }
+        }
+
+        string targetPath = GetUniqueFilePath(dir, sanitizedFileName);
+        string partPath = targetPath + ".part";
+        long written = 0;
+        byte[] buffer = new byte[256 * 1024]; // 256 KiB streaming chunk (no full-file RAM buffer)
+
+        try
+        {
+            await using (var fs = new FileStream(partPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 256 * 1024, useAsync: true))
+            {
+                int read;
+                while ((read = await context.Request.Body.ReadAsync(buffer, context.RequestAborted)) > 0)
+                {
+                    written += read;
+                    if (written > maxBytes)
+                    {
+                        fs.Close();
+                        File.Delete(partPath);
+                        context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+                        await context.Response.WriteAsync("File exceeded allowed size limit.");
+                        return;
+                    }
+                    await fs.WriteAsync(buffer.AsMemory(0, read), context.RequestAborted);
+                }
+            }
+            File.Move(partPath, targetPath);
+        }
+        catch
+        {
+            try { if (File.Exists(partPath)) File.Delete(partPath); } catch { }
+            context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+            await context.Response.WriteAsync("Upload cancelled or failed; partial file cleaned up.");
+            return;
+        }
+
+        string finalName = Path.GetFileName(targetPath);
+        _sessionManager.NotifyFileReceived(finalName, targetPath, written);
+
+        context.Response.StatusCode = StatusCodes.Status200OK;
+        await context.Response.WriteAsJsonAsync(new { saved = true, fileName = finalName, bytes = written });
+    }
+
+    private static string GetUniqueFilePath(string dir, string fileName)
+    {
+        string candidate = Path.Combine(dir, fileName);
+        if (!File.Exists(candidate)) return candidate;
+
+        string baseName = Path.GetFileNameWithoutExtension(fileName);
+        string ext = Path.GetExtension(fileName);
+        for (int i = 1; i < 10_000; i++)
+        {
+            string next = Path.Combine(dir, $"{baseName} ({i}){ext}");
+            if (!File.Exists(next)) return next;
+        }
+        return Path.Combine(dir, $"{baseName}-{Guid.NewGuid():N}{ext}");
     }
 
     private async Task HandleWebSocketRequestAsync(HttpContext context)
@@ -170,6 +305,23 @@ public sealed class MovoDeskWebSocketServer : IAsyncDisposable
                 if (socket.State == WebSocketState.Open)
                 {
                     await socket.SendAsync(bytes, WebSocketMessageType.Text, endOfMessage: true, cancellationToken);
+                }
+            }
+            finally
+            {
+                _sendLock.Release();
+            }
+        }
+
+        public async Task SendBinaryAsync(ReadOnlyMemory<byte> frame, CancellationToken cancellationToken)
+        {
+            if (socket.State != WebSocketState.Open) return;
+            await _sendLock.WaitAsync(cancellationToken);
+            try
+            {
+                if (socket.State == WebSocketState.Open)
+                {
+                    await socket.SendAsync(frame, WebSocketMessageType.Binary, endOfMessage: true, cancellationToken);
                 }
             }
             finally

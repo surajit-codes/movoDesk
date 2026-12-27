@@ -1,115 +1,310 @@
 package com.movodesk.app
 
 import android.Manifest
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.IBinder
+import android.provider.OpenableColumns
+import android.provider.Settings
+import android.view.KeyEvent
+import android.view.Surface as AndroidSurface
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.movodesk.data.transport.BleGattClient
 import com.movodesk.data.transport.MdnsDiscoveryClient
 import com.movodesk.data.transport.MovoDeskSessionClient
+import com.movodesk.domain.AirMouseConfig
 import com.movodesk.domain.PairedHost
 import com.movodesk.domain.PairingUriParser
 import com.movodesk.domain.SessionState
-import com.movodesk.platform.android.AndroidKeystoreIdentity
-import com.movodesk.platform.android.PairedHostStore
 
 class MainActivity : ComponentActivity() {
+    private var boundService by mutableStateOf<MovoDeskService?>(null)
+    private var isBound = false
+    private var foregroundVolumeClickActive = false
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val svc = boundService
+        if (foregroundVolumeClickActive && svc != null && svc.isAirMouseActive) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_VOLUME_UP -> {
+                    if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                        svc.triggerClick(com.movodesk.protocol.MouseButtonCode.LEFT)
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                    if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                        svc.triggerClick(com.movodesk.protocol.MouseButtonCode.RIGHT)
+                    }
+                    return true
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private val connection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            val binder = service as? MovoDeskService.LocalBinder ?: return
+            boundService = binder.getService()
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            boundService = null
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val identity = AndroidKeystoreIdentity(this)
-        val hostStore = PairedHostStore(this)
+        MovoDeskService.start(this)
+        bindService(Intent(this, MovoDeskService::class.java), connection, Context.BIND_AUTO_CREATE)
+        isBound = true
+
         val mdns = MdnsDiscoveryClient(this)
-        val bleClient = BleGattClient(
-            context = this,
-            deviceId = identity.deviceId,
-            signTranscriptP1363 = { transcript -> identity.signTranscriptP1363(transcript) }
-        )
         val prefs = getSharedPreferences("movodesk_ui_prefs", MODE_PRIVATE)
 
         setContent {
-            var pairedHosts by remember { mutableStateOf(hostStore.listHosts()) }
-            var showOnboarding by remember { mutableStateOf(!prefs.getBoolean("onboarding_done", false)) }
-            var darkTheme by remember { mutableStateOf(prefs.getBoolean("dark_theme", false)) }
-            var useBleTransport by remember { mutableStateOf(false) }
-            val sessionClient = remember {
-                MovoDeskSessionClient(
-                    deviceId = identity.deviceId,
-                    deviceName = identity.deviceName,
-                    publicKeySpkiBase64Url = identity.publicKeySpkiBase64Url(),
-                    publicKeySpkiBytes = identity.publicKeySpkiBytes(),
-                    signTranscriptP1363 = { transcript -> identity.signTranscriptP1363(transcript) },
-                    onHostPaired = { host ->
-                        hostStore.saveHost(host)
-                        pairedHosts = hostStore.listHosts()
-                    }
-                )
-            }
+            val svc = boundService
+            var themeName by remember { mutableStateOf(prefs.getString("theme_name", "Glass Teal") ?: "Glass Teal") }
 
-            val blePermLauncher = rememberLauncherForActivityResult(
-                contract = ActivityResultContracts.RequestMultiplePermissions()
-            ) { perms ->
-                if (perms.values.all { it }) {
-                    useBleTransport = true
-                    sessionClient.disconnect()
-                    bleClient.scanAndConnect()
+            val notifPermLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestPermission()
+            ) { }
+            LaunchedEffect(Unit) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                 }
             }
 
-            DisposableEffect(Unit) {
-                mdns.start()
-                onDispose {
-                    mdns.stop()
-                    bleClient.disconnect()
-                    sessionClient.disconnect()
-                }
-            }
-
-            MovoDeskTheme(darkTheme = darkTheme) {
+            MovoDeskTheme(themeName = themeName) {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    MovoDeskAppShell(
-                        deviceName = identity.deviceName,
-                        deviceId = identity.deviceId,
-                        sessionClient = sessionClient,
-                        bleClient = bleClient,
+                    if (svc == null) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("Starting MovoDesk...", color = MovoMuted)
+                        }
+                        return@Surface
+                    }
+
+                    var pairedHosts by remember(svc) { mutableStateOf(svc.hostStore.listHosts()) }
+                    var showOnboarding by remember { mutableStateOf(!prefs.getBoolean("onboarding_done", false)) }
+                    var keepAwake by remember { mutableStateOf(prefs.getBoolean("keep_awake", true)) }
+                    var autoReconnect by remember { mutableStateOf(prefs.getBoolean("auto_reconnect", true)) }
+                    var pointerAccel by remember { mutableStateOf(prefs.getBoolean("pointer_accel", true)) }
+                    var hapticsLevel by remember { mutableStateOf(prefs.getString("haptics_level", "Light") ?: "Light") }
+                    var profileName by remember { mutableStateOf(prefs.getString("profile_name", "Balanced") ?: "Balanced") }
+                    var trackpadSens by remember { mutableFloatStateOf(prefs.getFloat("trackpad_sens", 1.6f)) }
+                    var scrollSpeed by remember { mutableFloatStateOf(prefs.getFloat("scroll_speed", 3.0f)) }
+                    var airSens by remember { mutableFloatStateOf(prefs.getFloat("air_sens", 950f)) }
+                    var airSmooth by remember { mutableFloatStateOf(prefs.getFloat("air_smooth", 0.35f)) }
+                    var cursorStyle by remember { mutableStateOf(prefs.getString("cursor_style", "system") ?: "system") }
+                    var volumeClickEnabled by remember { mutableStateOf(prefs.getBoolean("vol_click", false)) }
+                    var floatingBubbleEnabled by remember { mutableStateOf(false) }
+                    var dwellToClickEnabled by remember { mutableStateOf(prefs.getBoolean("dwell_click", false)) }
+                    var clutchModeEnabled by remember { mutableStateOf(prefs.getBoolean("clutch_mode", false)) }
+                    var guestSlidesOnly by remember { mutableStateOf(false) }
+                    var btHidEnabled by remember { mutableStateOf(false) }
+
+                    var useBleTransport by remember { mutableStateOf(false) }
+                    var showQrScanner by remember { mutableStateOf(false) }
+                    var qrError by remember { mutableStateOf<String?>(null) }
+
+                    LaunchedEffect(volumeClickEnabled) {
+                        foregroundVolumeClickActive = volumeClickEnabled
+                    }
+
+                    LaunchedEffect(svc) {
+                        svc.onHostPairedCallback = {
+                            pairedHosts = svc.hostStore.listHosts()
+                        }
+                    }
+
+                    DisposableEffect(keepAwake) {
+                        if (keepAwake) {
+                            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        } else {
+                            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
+                        onDispose { }
+                    }
+
+                    val filePickerLauncher = rememberLauncherForActivityResult(
+                        contract = ActivityResultContracts.OpenDocument()
+                    ) { uri: Uri? ->
+                        if (uri != null) {
+                            val meta = queryFileMeta(uri)
+                            if (meta != null) {
+                                val (name, size, mime) = meta
+                                svc.sessionClient.queueFileUpload(
+                                    fileName = name,
+                                    contentType = mime,
+                                    sizeBytes = size,
+                                    openStream = { contentResolver.openInputStream(uri) }
+                                )
+                            }
+                        }
+                    }
+
+                    val btHidPermLauncher = rememberLauncherForActivityResult(
+                        contract = ActivityResultContracts.RequestMultiplePermissions()
+                    ) { perms ->
+                        if (perms.values.all { it }) {
+                            btHidEnabled = true
+                            useBleTransport = false
+                            svc.sessionClient.disconnect()
+                            svc.bleClient.disconnect()
+                            svc.btHidController.start()
+                        }
+                    }
+
+                    val blePermLauncher = rememberLauncherForActivityResult(
+                        contract = ActivityResultContracts.RequestMultiplePermissions()
+                    ) { perms ->
+                        if (perms.values.all { it }) {
+                            useBleTransport = true
+                            svc.sessionClient.disconnect()
+                            svc.bleClient.scanAndConnect()
+                        }
+                    }
+
+                    val cameraPermLauncher = rememberLauncherForActivityResult(
+                        contract = ActivityResultContracts.RequestPermission()
+                    ) { granted ->
+                        if (granted) {
+                            showQrScanner = true
+                        } else {
+                            qrError = "Camera permission denied. Use Advanced / Fallback below."
+                        }
+                    }
+
+                    // Keep mDNS running only while Activity is visible; do NOT disconnect the foreground service here!
+                    DisposableEffect(Unit) {
+                        mdns.start()
+                        onDispose { mdns.stop() }
+                    }
+
+                    MovoDeskShell(
+                        service = svc,
+                        deviceName = svc.identity.deviceName,
+                        deviceId = svc.identity.deviceId,
+                        sessionClient = svc.sessionClient,
+                        bleClient = svc.bleClient,
                         useBleTransport = useBleTransport,
-                        onSelectBleTransport = {
+                        trackpadSens = trackpadSens,
+                        scrollSpeed = scrollSpeed,
+                        airSens = airSens,
+                        airSmooth = airSmooth,
+                        cursorStyle = cursorStyle,
+                        pointerAccel = pointerAccel,
+                        autoReconnect = autoReconnect,
+                        keepAwake = keepAwake,
+                        hapticsLevel = hapticsLevel,
+                        profileName = profileName,
+                        onScrollSpeedChange = { speed ->
+                            scrollSpeed = speed
+                            prefs.edit().putFloat("scroll_speed", speed).apply()
+                        },
+                        onSelectCursorStyle = { style ->
+                            cursorStyle = style
+                            prefs.edit().putString("cursor_style", style).apply()
+                            svc.sessionClient.sendCursorStyle(style)
+                        },
+                        onSendFilesClick = {
+                            filePickerLauncher.launch(arrayOf("image/*", "video/*"))
+                        },
+                        onSelectProfile = { name, tp, air, smooth ->
+                            profileName = name
+                            trackpadSens = tp
+                            airSens = air
+                            airSmooth = smooth
+                            prefs.edit()
+                                .putString("profile_name", name)
+                                .putFloat("trackpad_sens", tp)
+                                .putFloat("air_sens", air)
+                                .putFloat("air_smooth", smooth)
+                                .apply()
+                        },
+                        onToggleAccel = {
+                            pointerAccel = it
+                            prefs.edit().putBoolean("pointer_accel", it).apply()
+                        },
+                        onToggleAutoReconnect = {
+                            autoReconnect = it
+                            prefs.edit().putBoolean("auto_reconnect", it).apply()
+                        },
+                        onToggleKeepAwake = {
+                            keepAwake = it
+                            prefs.edit().putBoolean("keep_awake", it).apply()
+                        },
+                        onSelectHaptics = { level ->
+                            hapticsLevel = level
+                            prefs.edit().putString("haptics_level", level).apply()
+                        },
+                        onSelectBle = {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                                 blePermLauncher.launch(
                                     arrayOf(
@@ -119,20 +314,84 @@ class MainActivity : ComponentActivity() {
                                 )
                             } else {
                                 useBleTransport = true
-                                sessionClient.disconnect()
-                                bleClient.scanAndConnect()
+                                svc.sessionClient.disconnect()
+                                svc.bleClient.scanAndConnect()
                             }
                         },
-                        onSelectWifiTransport = {
+                        onSelectWifi = {
                             useBleTransport = false
-                            bleClient.disconnect()
+                            btHidEnabled = false
+                            svc.btHidController.stop()
+                            svc.bleClient.disconnect()
                         },
+                        btHidEnabled = btHidEnabled,
+                        onToggleBtHid = { enable ->
+                            if (enable) {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                    btHidPermLauncher.launch(
+                                        arrayOf(
+                                            Manifest.permission.BLUETOOTH_CONNECT,
+                                            Manifest.permission.BLUETOOTH_ADVERTISE
+                                        )
+                                    )
+                                } else {
+                                    btHidEnabled = true
+                                    useBleTransport = false
+                                    svc.sessionClient.disconnect()
+                                    svc.bleClient.disconnect()
+                                    svc.btHidController.start()
+                                }
+                            } else {
+                                btHidEnabled = false
+                                svc.btHidController.stop()
+                            }
+                        },
+                        volumeClickEnabled = volumeClickEnabled,
+                        onToggleVolumeClick = { enable ->
+                            volumeClickEnabled = enable
+                            prefs.edit().putBoolean("vol_click", enable).apply()
+                            svc.setVolumeClickEnabled(enable)
+                        },
+                        dwellToClickEnabled = dwellToClickEnabled,
+                        onToggleDwellToClick = { enable ->
+                            dwellToClickEnabled = enable
+                            prefs.edit().putBoolean("dwell_click", enable).apply()
+                            svc.setDwellToClickEnabled(enable)
+                        },
+                        clutchModeEnabled = clutchModeEnabled,
+                        onToggleClutchMode = { enable ->
+                            clutchModeEnabled = enable
+                            prefs.edit().putBoolean("clutch_mode", enable).apply()
+                        },
+                        guestSlidesOnly = guestSlidesOnly,
+                        onToggleGuestSlidesOnly = { guestSlidesOnly = it },
+                        floatingBubbleEnabled = floatingBubbleEnabled,
+                        onToggleFloatingBubble = { enable ->
+                            if (enable && !Settings.canDrawOverlays(this@MainActivity)) {
+                                startActivity(
+                                    Intent(
+                                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                        Uri.parse("package:$packageName")
+                                    )
+                                )
+                                floatingBubbleEnabled = false
+                            } else {
+                                floatingBubbleEnabled = if (enable) svc.setFloatingBubbleEnabled(true) else {
+                                    svc.setFloatingBubbleEnabled(false); false
+                                }
+                            }
+                        },
+                        onScanQrClick = {
+                            qrError = null
+                            cameraPermLauncher.launch(Manifest.permission.CAMERA)
+                        },
+                        qrError = qrError,
                         mdns = mdns,
                         pairedHosts = pairedHosts,
-                        darkTheme = darkTheme,
-                        onToggleTheme = {
-                            darkTheme = !darkTheme
-                            prefs.edit().putBoolean("dark_theme", darkTheme).apply()
+                        themeName = themeName,
+                        onSelectTheme = { t ->
+                            themeName = t
+                            prefs.edit().putString("theme_name", t).apply()
                         },
                         showOnboarding = showOnboarding,
                         onDismissOnboarding = {
@@ -140,149 +399,512 @@ class MainActivity : ComponentActivity() {
                             prefs.edit().putBoolean("onboarding_done", true).apply()
                         },
                         onRemoveHost = { hostId ->
-                            hostStore.removeHost(hostId)
-                            pairedHosts = hostStore.listHosts()
+                            svc.hostStore.removeHost(hostId)
+                            pairedHosts = svc.hostStore.listHosts()
                         }
                     )
+
+                    if (showQrScanner) {
+                        QrScannerDialog(
+                            onQrScanned = { rawUri ->
+                                showQrScanner = false
+                                try {
+                                    svc.sessionClient.connectQrPairing(PairingUriParser.parse(rawUri))
+                                } catch (ex: Exception) {
+                                    qrError = ex.message
+                                }
+                            },
+                            onDismiss = { showQrScanner = false }
+                        )
+                    }
                 }
             }
         }
     }
+
+    override fun onDestroy() {
+        // Only unbind UI; MovoDeskService keeps running in background until notification Disconnect or swipe-away.
+        if (isBound) {
+            unbindService(connection)
+            isBound = false
+        }
+        super.onDestroy()
+    }
+
+    private fun queryFileMeta(uri: Uri): Triple<String, Long, String>? {
+        val mime = contentResolver.getType(uri) ?: "application/octet-stream"
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                val name = c.getString(0) ?: "upload.bin"
+                val size = if (!c.isNull(1)) c.getLong(1) else 0L
+                return Triple(name, size, mime)
+            }
+        }
+        return null
+    }
 }
 
 @Composable
-private fun MovoDeskAppShell(
+private fun MovoDeskShell(
+    service: MovoDeskService,
     deviceName: String,
     deviceId: String,
     sessionClient: MovoDeskSessionClient,
     bleClient: BleGattClient,
     useBleTransport: Boolean,
-    onSelectBleTransport: () -> Unit,
-    onSelectWifiTransport: () -> Unit,
+    trackpadSens: Float,
+    scrollSpeed: Float,
+    airSens: Float,
+    airSmooth: Float,
+    cursorStyle: String,
+    pointerAccel: Boolean,
+    autoReconnect: Boolean,
+    keepAwake: Boolean,
+    hapticsLevel: String,
+    profileName: String,
+    onScrollSpeedChange: (Float) -> Unit,
+    onSelectCursorStyle: (String) -> Unit,
+    onSendFilesClick: () -> Unit,
+    onSelectProfile: (String, Float, Float, Float) -> Unit,
+    onToggleAccel: (Boolean) -> Unit,
+    onToggleAutoReconnect: (Boolean) -> Unit,
+    onToggleKeepAwake: (Boolean) -> Unit,
+    onSelectHaptics: (String) -> Unit,
+    onSelectBle: () -> Unit,
+    onSelectWifi: () -> Unit,
+    btHidEnabled: Boolean,
+    onToggleBtHid: (Boolean) -> Unit,
+    volumeClickEnabled: Boolean,
+    onToggleVolumeClick: (Boolean) -> Unit,
+    dwellToClickEnabled: Boolean,
+    onToggleDwellToClick: (Boolean) -> Unit,
+    clutchModeEnabled: Boolean,
+    onToggleClutchMode: (Boolean) -> Unit,
+    guestSlidesOnly: Boolean,
+    onToggleGuestSlidesOnly: (Boolean) -> Unit,
+    floatingBubbleEnabled: Boolean,
+    onToggleFloatingBubble: (Boolean) -> Unit,
+    onScanQrClick: () -> Unit,
+    qrError: String?,
     mdns: MdnsDiscoveryClient,
     pairedHosts: List<PairedHost>,
-    darkTheme: Boolean,
-    onToggleTheme: () -> Unit,
+    themeName: String,
+    onSelectTheme: (String) -> Unit,
     showOnboarding: Boolean,
     onDismissOnboarding: () -> Unit,
     onRemoveHost: (String) -> Unit
 ) {
     val snapshot by sessionClient.snapshot.collectAsState()
     val bleStatus by bleClient.status.collectAsState()
-    val tabs = listOf("Connect", "Trackpad", "Air", "Keys", "Remote")
-    var selectedTab by remember { mutableIntStateOf(0) }
+    val btHidStatus by service.btHidController.status.collectAsState()
+    val context = LocalContext.current
+    val navItems = listOf(
+        "Remote" to NavIcons.Remote,
+        "Trackpad" to NavIcons.Trackpad,
+        "Air" to NavIcons.AirMouse,
+        "Keys" to NavIcons.Keyboard,
+        "Settings" to NavIcons.Settings
+    )
+    var selectedTab by remember { mutableIntStateOf(if (pairedHosts.isEmpty()) 4 else 0) }
+    var airMouseEnabled by remember { mutableStateOf(false) }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        // Persistent connection banner
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(
-                    if (snapshot.state == SessionState.AUTHENTICATED)
-                        MaterialTheme.colorScheme.primaryContainer
-                    else
-                        MaterialTheme.colorScheme.surfaceVariant
-                )
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column {
-                Text(
-                    text = if (useBleTransport) "MovoDesk • BLE" else "MovoDesk • ${snapshot.state}",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = if (useBleTransport)
-                        bleStatus
-                    else
-                        "${snapshot.transportLabel} • RTT: ${snapshot.lastRttMs?.let { "$it ms" } ?: "—"}",
-                    style = MaterialTheme.typography.labelSmall
-                )
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = if (useBleTransport) onSelectWifiTransport else onSelectBleTransport) {
-                    Text(if (useBleTransport) "Wi-Fi" else "BLE")
-                }
-                TextButton(onClick = onToggleTheme) {
-                    Text(if (darkTheme) "Light" else "Dark")
-                }
-                if (snapshot.state != SessionState.CLOSED) {
-                    TextButton(onClick = { sessionClient.disconnect() }) { Text("Disconnect") }
-                }
+    val isConnected = snapshot.state == SessionState.AUTHENTICATED
+    val btHidConnected by service.btHidController.isConnectedFlow.collectAsState()
+    val isAnyConnected = isConnected || btHidConnected
+    val currentOrientation = androidx.compose.ui.platform.LocalConfiguration.current.orientation
+
+    LaunchedEffect(sessionClient) {
+        sessionClient.onClipboardResult = { result ->
+            val msg = com.movodesk.domain.ClipboardValidation.formatResultMessage(result)
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
             }
         }
-
-        if (showOnboarding) {
-            Card(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Local Wi-Fi Control (No Cloud)", fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "Connect phone and PC to the same Private Wi-Fi network. Internet/multicast permissions are used solely for local discovery and encrypted wss:// pairing. BLE is deferred pending hardware spike.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    TextButton(onClick = onDismissOnboarding) { Text("Got it") }
-                }
+        sessionClient.onClipboardAck = { msg ->
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
             }
         }
+    }
 
-        // Warning banner for UIPI_BLOCKED / SESSION_BUSY
-        snapshot.warningCode?.let { code ->
-            Row(
+    // Sync selected cursor overlay style whenever a session finishes authenticating.
+    LaunchedEffect(isConnected, cursorStyle) {
+        if (isConnected && cursorStyle != "system") {
+            sessionClient.sendCursorStyle(cursorStyle)
+        }
+    }
+
+    val rotationDegrees = remember(context, currentOrientation) {
+        @Suppress("DEPRECATION")
+        val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        when (wm.defaultDisplay.rotation) {
+            AndroidSurface.ROTATION_90 -> 90
+            AndroidSurface.ROTATION_180 -> 180
+            AndroidSurface.ROTATION_270 -> 270
+            else -> 0
+        }
+    }
+
+    // Drive Air Mouse inside MovoDeskService across Wi-Fi OR BT HID on every tab except Trackpad.
+    LaunchedEffect(isAnyConnected, airMouseEnabled, selectedTab, airSens, airSmooth, pointerAccel, rotationDegrees) {
+        val active = isAnyConnected && airMouseEnabled && selectedTab != 1
+        service.updateAirMouseState(
+            active = active,
+            config = AirMouseConfig(
+                sensitivity = airSens,
+                baseSmoothingAlpha = airSmooth,
+                curveExponent = if (pointerAccel) 1.38f else 1.0f,
+                rotationDegrees = rotationDegrees
+            ),
+            resetCalibration = false
+        )
+    }
+
+    Scaffold(
+        topBar = {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.errorContainer)
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .background(MaterialTheme.colorScheme.background)
+                    .statusBarsPadding()
             ) {
-                Text(
-                    text = if (code == "UIPI_BLOCKED")
-                        "Foreground window is elevated (UIPI blocked)"
-                    else
-                        snapshot.statusMessage,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer
-                )
-                TextButton(onClick = { sessionClient.clearWarning() }) { Text("Dismiss") }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("MovoDesk", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = MaterialTheme.colorScheme.onBackground)
+
+                    val dotColor = when {
+                        snapshot.isRecording -> MovoDanger
+                        snapshot.isPreviewActive -> MovoPrimary
+                        isConnected -> MovoPrimary
+                        useBleTransport -> MovoSecondary
+                        else -> MovoMuted
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .clickable {
+                                    val act = context as? ComponentActivity
+                                    if (act != null && !act.hasWindowFocus()) {
+                                        android.widget.Toast.makeText(
+                                            context,
+                                            "Open MovoDesk in foreground to read clipboard",
+                                            android.widget.Toast.LENGTH_SHORT
+                                        ).show()
+                                    } else {
+                                        val resultMsg = service.sendPhoneClipboardToTarget()
+                                        android.widget.Toast.makeText(context, resultMsg, android.widget.Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = RemoteIcons.Clipboard,
+                                contentDescription = "Sync Clipboard",
+                                tint = MovoSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier.clickable { selectedTab = 4 }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(dotColor))
+                                Text(
+                                    text = when {
+                                        snapshot.isRecording -> "REC"
+                                        snapshot.isPreviewActive -> "LIVE"
+                                        useBleTransport -> "BLE"
+                                        isConnected -> snapshot.lastRttMs?.let { "Wi-Fi • ${it}ms" } ?: "Connected"
+                                        else -> "Pair PC"
+                                    },
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+
+                snapshot.warningCode?.let { code ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.errorContainer)
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (code == "UIPI_BLOCKED")
+                                "Active Windows app is elevated (UIPI blocked)"
+                            else
+                                snapshot.statusMessage,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { sessionClient.clearWarning() }) { Text("OK") }
+                    }
+                }
+            }
+        },
+        bottomBar = {
+            if (guestSlidesOnly) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        color = MovoSurface,
+                        shape = RoundedCornerShape(28.dp),
+                        modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(28.dp))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text("Slides-Only Guest Mode", fontSize = 12.sp, color = MovoMuted)
+                            Button(onClick = { onToggleGuestSlidesOnly(false) }) { Text("Unlock", fontSize = 12.sp) }
+                        }
+                    }
+                }
+            } else {
+                // Floating glass pill bottom navigation bar (zero clipping, single-line labels)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        color = MovoSurface,
+                        shape = RoundedCornerShape(28.dp),
+                        tonalElevation = 6.dp,
+                        shadowElevation = 10.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(28.dp))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            navItems.forEachIndexed { idx, (label, icon) ->
+                                val selected = selectedTab == idx
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(22.dp))
+                                        .background(
+                                            if (selected) MovoGlassActive.copy(alpha = 0.22f)
+                                            else androidx.compose.ui.graphics.Color.Transparent
+                                        )
+                                        .clickable { selectedTab = idx }
+                                        .padding(vertical = 8.dp, horizontal = 2.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = icon,
+                                            contentDescription = label,
+                                            tint = if (selected) MovoPrimary else MovoMuted,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Text(
+                                            text = label,
+                                            fontSize = 10.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) MovoPrimary else MovoMuted,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
-
-        TabRow(selectedTabIndex = selectedTab) {
-            tabs.forEachIndexed { idx, title ->
-                Tab(
-                    selected = selectedTab == idx,
-                    onClick = { selectedTab = idx },
-                    text = { Text(title) }
+    ) { innerPadding ->
+        Box(modifier = Modifier.padding(innerPadding).fillMaxSize()) {
+            when (if (guestSlidesOnly) 0 else selectedTab) {
+                0 -> RemoteScreen(
+                    sessionClient = sessionClient,
+                    onSendFilesClick = onSendFilesClick,
+                    btHidConnected = btHidConnected,
+                    onSendBtHidTvKey = { keyName -> service.btHidController.sendTvKey(keyName) }
+                )
+                1 -> TrackpadScreen(
+                    sessionClient = sessionClient,
+                    sensitivity = trackpadSens,
+                    scrollSpeed = scrollSpeed,
+                    airMouseEnabled = airMouseEnabled,
+                    onToggleAirMouse = {
+                        val next = !airMouseEnabled
+                        airMouseEnabled = next
+                        if (next) {
+                            service.airProcessor.resetCalibration()
+                            selectedTab = 2 // Switch cleanly into Air Mouse surface so sensor loop starts immediately!
+                        }
+                    }
+                )
+                2 -> AirMouseScreen(
+                    sessionClient = sessionClient,
+                    airMouseEnabled = airMouseEnabled,
+                    isConnected = isAnyConnected,
+                    sensorAvailable = service.isAirSensorAvailable,
+                    sensorName = service.airSensorName,
+                    scrollSpeed = scrollSpeed,
+                    onToggleAirMouse = {
+                        airMouseEnabled = !airMouseEnabled
+                        if (airMouseEnabled) service.airProcessor.resetCalibration()
+                    },
+                    onRecenter = { service.airProcessor.recenter() },
+                    onCalibrateBias = { service.airProcessor.resetCalibration() }
+                )
+                3 -> KeyboardPanel(sessionClient)
+                4 -> SettingsConnectScreen(
+                    deviceName = deviceName,
+                    deviceId = deviceId,
+                    sessionClient = sessionClient,
+                    bleStatus = bleStatus,
+                    useBleTransport = useBleTransport,
+                    profileName = profileName,
+                    scrollSpeed = scrollSpeed,
+                    cursorStyle = cursorStyle,
+                    airMouseEnabled = airMouseEnabled,
+                    onToggleAirMouse = {
+                        airMouseEnabled = it
+                        if (it) service.airProcessor.resetCalibration()
+                    },
+                    onScrollSpeedChange = onScrollSpeedChange,
+                    onSelectCursorStyle = onSelectCursorStyle,
+                    onSendFilesClick = onSendFilesClick,
+                    pointerAccel = pointerAccel,
+                    autoReconnect = autoReconnect,
+                    keepAwake = keepAwake,
+                    hapticsLevel = hapticsLevel,
+                    onSelectProfile = onSelectProfile,
+                    onToggleAccel = onToggleAccel,
+                    onToggleAutoReconnect = onToggleAutoReconnect,
+                    onToggleKeepAwake = onToggleKeepAwake,
+                    onSelectHaptics = onSelectHaptics,
+                    onSelectBle = onSelectBle,
+                    onSelectWifi = onSelectWifi,
+                    btHidEnabled = btHidEnabled,
+                    btHidStatus = btHidStatus,
+                    onToggleBtHid = onToggleBtHid,
+                    volumeClickEnabled = volumeClickEnabled,
+                    onToggleVolumeClick = onToggleVolumeClick,
+                    dwellToClickEnabled = dwellToClickEnabled,
+                    onToggleDwellToClick = onToggleDwellToClick,
+                    clutchModeEnabled = clutchModeEnabled,
+                    onToggleClutchMode = onToggleClutchMode,
+                    guestSlidesOnly = guestSlidesOnly,
+                    onToggleGuestSlidesOnly = onToggleGuestSlidesOnly,
+                    floatingBubbleEnabled = floatingBubbleEnabled,
+                    onToggleFloatingBubble = onToggleFloatingBubble,
+                    onScanQrClick = onScanQrClick,
+                    qrError = qrError,
+                    mdns = mdns,
+                    pairedHosts = pairedHosts,
+                    themeName = themeName,
+                    onSelectTheme = onSelectTheme,
+                    showOnboarding = showOnboarding,
+                    onDismissOnboarding = onDismissOnboarding,
+                    onRemoveHost = onRemoveHost
                 )
             }
-        }
-
-        when (selectedTab) {
-            0 -> ConnectScreen(deviceName, deviceId, sessionClient, mdns, pairedHosts, onRemoveHost)
-            1 -> TrackpadScreen(sessionClient)
-            2 -> AirMouseScreen(sessionClient)
-            3 -> KeyboardScreen(sessionClient)
-            4 -> RemoteScreen(sessionClient)
         }
     }
 }
 
 @Composable
-private fun ConnectScreen(
+private fun SettingsConnectScreen(
     deviceName: String,
     deviceId: String,
     sessionClient: MovoDeskSessionClient,
+    bleStatus: String,
+    useBleTransport: Boolean,
+    profileName: String,
+    scrollSpeed: Float,
+    cursorStyle: String,
+    airMouseEnabled: Boolean,
+    onToggleAirMouse: (Boolean) -> Unit,
+    onScrollSpeedChange: (Float) -> Unit,
+    onSelectCursorStyle: (String) -> Unit,
+    onSendFilesClick: () -> Unit,
+    pointerAccel: Boolean,
+    autoReconnect: Boolean,
+    keepAwake: Boolean,
+    hapticsLevel: String,
+    onSelectProfile: (String, Float, Float, Float) -> Unit,
+    onToggleAccel: (Boolean) -> Unit,
+    onToggleAutoReconnect: (Boolean) -> Unit,
+    onToggleKeepAwake: (Boolean) -> Unit,
+    onSelectHaptics: (String) -> Unit,
+    onSelectBle: () -> Unit,
+    onSelectWifi: () -> Unit,
+    btHidEnabled: Boolean,
+    btHidStatus: String,
+    onToggleBtHid: (Boolean) -> Unit,
+    volumeClickEnabled: Boolean,
+    onToggleVolumeClick: (Boolean) -> Unit,
+    dwellToClickEnabled: Boolean,
+    onToggleDwellToClick: (Boolean) -> Unit,
+    clutchModeEnabled: Boolean,
+    onToggleClutchMode: (Boolean) -> Unit,
+    guestSlidesOnly: Boolean,
+    onToggleGuestSlidesOnly: (Boolean) -> Unit,
+    floatingBubbleEnabled: Boolean,
+    onToggleFloatingBubble: (Boolean) -> Unit,
+    onScanQrClick: () -> Unit,
+    qrError: String?,
     mdns: MdnsDiscoveryClient,
     pairedHosts: List<PairedHost>,
+    themeName: String,
+    onSelectTheme: (String) -> Unit,
+    showOnboarding: Boolean,
+    onDismissOnboarding: () -> Unit,
     onRemoveHost: (String) -> Unit
 ) {
     val snapshot by sessionClient.snapshot.collectAsState()
     val discovered by mdns.hosts.collectAsState()
+    var showAdvanced by remember { mutableStateOf(false) }
     var qrUriInput by remember { mutableStateOf("") }
     var manualEndpoint by remember { mutableStateOf("192.168.1.100:47650") }
     var localError by remember { mutableStateOf<String?>(null) }
+    var pairTargetEndpoint by remember { mutableStateOf<String?>(null) }
 
     Column(
         modifier = Modifier
@@ -291,15 +913,45 @@ private fun ConnectScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("This device: $deviceName ($deviceId)", style = MaterialTheme.typography.labelSmall)
-        Text(snapshot.statusMessage, style = MaterialTheme.typography.bodySmall)
+        if (showOnboarding) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Local & Private", fontWeight = FontWeight.SemiBold)
+                    Text("Same Wi-Fi network required for pairing. No cloud account or remote server.", style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = onDismissOnboarding) { Text("Got it") }
+                }
+            }
+        }
+
+        // Hero QR Scan + Reconnect Now
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                modifier = Modifier.weight(1.4f).height(52.dp),
+                shape = RoundedCornerShape(14.dp),
+                onClick = onScanQrClick
+            ) { Text("Scan Pairing QR", fontWeight = FontWeight.SemiBold) }
+            OutlinedButton(
+                modifier = Modifier.weight(1f).height(52.dp),
+                shape = RoundedCornerShape(14.dp),
+                enabled = pairedHosts.isNotEmpty(),
+                onClick = { pairedHosts.firstOrNull()?.let { sessionClient.connectPairedHost(it) } }
+            ) { Text("Reconnect") }
+        }
+        (qrError ?: localError)?.let {
+            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+        }
 
         snapshot.pendingSasCode?.let { sas ->
-            Card(modifier = Modifier.fillMaxWidth()) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Verify 6-Digit SAS Code", fontWeight = FontWeight.SemiBold)
-                    Text(sas, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                    Text("Confirm this code matches your Windows PC.", style = MaterialTheme.typography.bodySmall)
+                    Text(sas, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = { sessionClient.confirmSasMatch() }) { Text("Codes Match") }
                         OutlinedButton(onClick = { sessionClient.disconnect() }) { Text("Cancel") }
@@ -308,92 +960,245 @@ private fun ConnectScreen(
             }
         }
 
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("QR Pairing (Paste URI)", fontWeight = FontWeight.SemiBold)
+        // Send Photos / Videos (LAN only)
+        SettingsCard("FILE TRANSFER (LAN ONLY)") {
+            Button(onClick = onSendFilesClick, modifier = Modifier.fillMaxWidth()) {
+                Text("Send Photos & Videos to PC")
+            }
+            snapshot.fileTransferStatus?.let {
+                Text(it, style = MaterialTheme.typography.labelSmall, color = MovoSecondary)
+            }
+        }
+
+        // Nearby PCs (mDNS)
+        SettingsCard("NEARBY PCS (mDNS)") {
+            if (discovered.isEmpty()) {
+                Text("Scanning local Wi-Fi for MovoDesk hosts...", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                discovered.forEach { host ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth().clickable {
+                            manualEndpoint = "${host.hostAddress}:${host.port}"
+                            pairTargetEndpoint = manualEndpoint
+                        }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(host.serviceName, fontWeight = FontWeight.SemiBold)
+                                Text("${host.hostAddress}:${host.port} • Wi-Fi", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Text("Pair →", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Paired PCs
+        SettingsCard("PAIRED DEVICES") {
+            if (pairedHosts.isEmpty()) {
+                Text("No paired PCs yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                pairedHosts.forEach { host ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(host.hostName, fontWeight = FontWeight.SemiBold)
+                            Text(host.endpoint, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Button(onClick = { sessionClient.connectPairedHost(host) }) { Text("Connect") }
+                            OutlinedButton(onClick = { onRemoveHost(host.hostId) }) { Text("Forget") }
+                        }
+                    }
+                }
+            }
+        }
+
+        // DPI & Smoothing Presets
+        SettingsCard("DPI & SMOOTHING PRESETS") {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilterChip(selected = profileName == "Presentation", onClick = { onSelectProfile("Presentation", 1.0f, 680f, 0.25f) }, label = { Text("Presentation", fontSize = 11.sp) })
+                FilterChip(selected = profileName == "Couch/TV", onClick = { onSelectProfile("Couch/TV", 1.8f, 1050f, 0.35f) }, label = { Text("Couch/TV", fontSize = 11.sp) })
+                FilterChip(selected = profileName == "Desktop", onClick = { onSelectProfile("Desktop", 2.6f, 1450f, 0.48f) }, label = { Text("Desktop", fontSize = 11.sp) })
+            }
+            ToggleRow("Air Mouse (pauses on Trackpad)", airMouseEnabled, onToggleAirMouse)
+            ToggleRow("Clutch / Hold-to-Move", clutchModeEnabled, onToggleClutchMode)
+            ToggleRow("Guest / Slides-Only Lock", guestSlidesOnly, onToggleGuestSlidesOnly)
+            ToggleRow("Pointer acceleration", pointerAccel, onToggleAccel)
+            ToggleRow("Auto-reconnect", autoReconnect, onToggleAutoReconnect)
+            ToggleRow("Keep screen awake during control", keepAwake, onToggleKeepAwake)
+            Text("Scroll Speed: ${"%.1f".format(scrollSpeed)}x", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Slider(
+                value = scrollSpeed,
+                onValueChange = onScrollSpeedChange,
+                valueRange = 1.0f..6.0f
+            )
+            Text("Haptics Strength", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("Off", "Light", "Strong").forEach { level ->
+                    FilterChip(selected = hapticsLevel == level, onClick = { onSelectHaptics(level) }, label = { Text(level) })
+                }
+            }
+        }
+
+        // Windows Cursor Overlay
+        SettingsCard("CURSOR OVERLAY (WINDOWS PNG)") {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("system" to "System", "aero" to "Aero", "crosshair" to "Crosshair", "dot" to "Dot").forEach { (id, label) ->
+                    FilterChip(selected = cursorStyle == id, onClick = { onSelectCursorStyle(id) }, label = { Text(label) })
+                }
+            }
+            Text(
+                "Renders a click-through PNG overlay on Windows. Custom PNG images can be loaded in Windows Settings.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        // Background Air Mouse Clicking
+        SettingsCard("BACKGROUND AIR MOUSE CLICKING") {
+            ToggleRow("Volume Keys = Left / Right Click", volumeClickEnabled, onToggleVolumeClick)
+            ToggleRow("Floating Glass Click Bubble (Overlay)", floatingBubbleEnabled, onToggleFloatingBubble)
+            ToggleRow("Dwell-to-Click (~0.95s hold)", dwellToClickEnabled, onToggleDwellToClick)
+            Text(
+                "Some Android ROMs restrict background volume-key interception when the screen is off or locked. Use the Floating Click Bubble or Notification actions (Click, R-Click, Recenter, Disconnect) as fallback.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        // Transport & Modes (Server vs Serverless BT HID)
+        SettingsCard("TRANSPORT & MODES") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = !useBleTransport && !btHidEnabled, onClick = onSelectWifi, label = { Text("Wi-Fi") })
+                FilterChip(selected = useBleTransport, onClick = onSelectBle, label = { Text("BLE GATT") })
+                FilterChip(selected = btHidEnabled, onClick = { onToggleBtHid(!btHidEnabled) }, label = { Text("BT HID") })
+            }
+            Text(
+                text = if (btHidEnabled) btHidStatus else "Wi-Fi / BLE (Windows App): Full MovoDesk feature set (screenshots, recording, file transfer, live preview).\nBluetooth HID (No App Needed): Smart TVs (Android TV / Google TV / Samsung / LG), PC, Mac & Linux for Mouse, Keyboard & TV Remote.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        // Themes Selector
+        SettingsCard("THEMES") {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                AvailableThemes.take(2).forEach { t ->
+                    FilterChip(selected = themeName == t, onClick = { onSelectTheme(t) }, label = { Text(t, fontSize = 11.sp) })
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                AvailableThemes.drop(2).forEach { t ->
+                    FilterChip(selected = themeName == t, onClick = { onSelectTheme(t) }, label = { Text(t, fontSize = 11.sp) })
+                }
+            }
+        }
+
+        // Honest Labs / Future Roadmap card (no fake implementations)
+        SettingsCard("LABS / FUTURE (NOT YET ACTIVE)") {
+            Text(
+                "Planned research items — not active or simulated in this build:\n" +
+                    "• Multi-PC KVM cursor handoff\n" +
+                    "• Per-app Stream Deck pad profiles\n" +
+                    "• UWB / EMG / OCR / DJ / Co-op input modes\n" +
+                    "• Native macOS, iOS & Smart TV receivers",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        // Privacy & Diagnostics
+        SettingsCard("PRIVACY & DIAGNOSTICS") {
+            Text("Local-only • Zero cloud backend • No account required", style = MaterialTheme.typography.bodySmall, color = MovoSecondary)
+            Text("Status: ${when { btHidEnabled -> btHidStatus; useBleTransport -> bleStatus; else -> snapshot.statusMessage }}", style = MaterialTheme.typography.bodySmall)
+            Text("RTT: ${snapshot.lastRttMs?.let { "$it ms" } ?: "—"} • Device: $deviceName ($deviceId)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Permissions: Camera (QR only), Bluetooth (BLE/HID), Overlay (optional bubble), Notifications (background service).", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+
+        TextButton(onClick = { showAdvanced = !showAdvanced }) {
+            Text(if (showAdvanced) "Hide Advanced / Fallback" else "Advanced / Fallback (Manual URI & IP)")
+        }
+        AnimatedVisibility(visible = showAdvanced) {
+            SettingsCard("MANUAL PAIRING FALLBACK") {
                 OutlinedTextField(
                     value = qrUriInput,
-                    onValueChange = {
-                        qrUriInput = it
-                        localError = null
-                    },
+                    onValueChange = { qrUriInput = it; localError = null },
                     label = { Text("movodesk://pair?v=1&...") },
                     modifier = Modifier.fillMaxWidth()
                 )
-                Button(onClick = {
+                OutlinedButton(onClick = {
                     try {
                         sessionClient.connectQrPairing(PairingUriParser.parse(qrUriInput))
                     } catch (ex: Exception) {
                         localError = ex.message
                     }
-                }) { Text("Pair with QR URI") }
-                localError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            }
-        }
-
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Manual IP Pairing (SAS)", fontWeight = FontWeight.SemiBold)
+                }) { Text("Pair from URI") }
                 OutlinedTextField(
                     value = manualEndpoint,
                     onValueChange = { manualEndpoint = it },
                     label = { Text("Host IP:Port") },
                     modifier = Modifier.fillMaxWidth()
                 )
-                Button(onClick = { sessionClient.connectManualSasPairing(manualEndpoint.trim()) }) {
+                OutlinedButton(onClick = { sessionClient.connectManualSasPairing(manualEndpoint.trim()) }) {
                     Text("Start SAS Pairing")
                 }
             }
         }
+        Spacer(modifier = Modifier.height(10.dp))
+    }
 
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Discovered Hosts (mDNS)", fontWeight = FontWeight.SemiBold)
-                if (discovered.isEmpty()) {
-                    Text("Searching for _movodesk._tcp...", style = MaterialTheme.typography.bodySmall)
-                } else {
-                    discovered.forEach { host ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("${host.serviceName} (${host.hostAddress}:${host.port})")
-                            OutlinedButton(onClick = {
-                                manualEndpoint = "${host.hostAddress}:${host.port}"
-                                sessionClient.connectManualSasPairing(manualEndpoint)
-                            }) { Text("Pair") }
-                        }
-                    }
+    pairTargetEndpoint?.let { ep ->
+        AlertDialog(
+            onDismissRequest = { pairTargetEndpoint = null },
+            title = { Text("Pair with $ep") },
+            text = { Text("Click 'Start Pairing Mode' on MovoDesk for Windows first, then choose QR scan (recommended) or 6-digit SAS comparison.") },
+            confirmButton = {
+                Button(onClick = { pairTargetEndpoint = null; onScanQrClick() }) { Text("Scan QR") }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(onClick = { pairTargetEndpoint = null; sessionClient.connectManualSasPairing(ep) }) { Text("Use SAS") }
+                    TextButton(onClick = { pairTargetEndpoint = null }) { Text("Cancel") }
                 }
             }
-        }
+        )
+    }
+}
 
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Paired PCs", fontWeight = FontWeight.SemiBold)
-                if (pairedHosts.isEmpty()) {
-                    Text("No paired PCs yet.", style = MaterialTheme.typography.bodySmall)
-                } else {
-                    pairedHosts.forEach { host ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column {
-                                Text(host.hostName, fontWeight = FontWeight.SemiBold)
-                                Text(host.endpoint, style = MaterialTheme.typography.labelSmall)
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Button(onClick = { sessionClient.connectPairedHost(host) }) { Text("Connect") }
-                                OutlinedButton(onClick = { onRemoveHost(host.hostId) }) { Text("Forget") }
-                            }
-                        }
-                    }
-                }
-            }
+@Composable
+private fun SettingsCard(title: String, content: @Composable () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 2.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(title, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.secondary)
+            content()
         }
-        Spacer(modifier = Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun ToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, style = MaterialTheme.typography.bodySmall)
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

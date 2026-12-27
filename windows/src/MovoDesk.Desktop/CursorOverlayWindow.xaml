@@ -1,0 +1,21 @@
+<Window x:Class="MovoDesk.Desktop.CursorOverlayWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ResizeMode="NoResize"
+        Width="44"
+        Height="44"
+        IsHitTestVisible="False">
+    <Grid x:Name="OverlayRoot" IsHitTestVisible="False">
+        <Image x:Name="CursorImage"
+               Width="44"
+               Height="44"
+               Stretch="Uniform"
+               RenderOptions.BitmapScalingMode="HighQuality"
+               IsHitTestVisible="False" />
+    </Grid>
+</Window>

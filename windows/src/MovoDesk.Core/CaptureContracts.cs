@@ -19,17 +19,19 @@ public sealed record RecordingStateResult(
 );
 
 /// <summary>
-/// Explicit host-side consent flags (both default to false — opt-in on Windows desktop UI).
+/// Explicit host-side consent flags (all default to false — opt-in on Windows desktop UI).
 /// </summary>
 public sealed class CaptureConsentPolicy
 {
     public bool AllowScreenshotCapture { get; set; }
     public bool AllowScreenRecording { get; set; }
+    public bool AllowScreenPreview { get; set; }
+    public bool AllowClipboardSync { get; set; }
 }
 
 /// <summary>
-/// Platform-agnostic contract for local screenshot capture and frame-based screen recording.
-/// Implemented by WindowsScreenCaptureService on Windows (v1.x).
+/// Platform-agnostic contract for local screenshot capture, frame-based screen recording,
+/// and opt-in resized JPEG live preview.
 /// </summary>
 public interface IScreenCaptureService
 {
@@ -40,4 +42,5 @@ public interface IScreenCaptureService
     ScreenshotResult CaptureScreenshot();
     RecordingStateResult StartRecording();
     RecordingStateResult StopRecording();
+    byte[]? CapturePreviewJpeg(int maxWidth = 960, long quality = 65) => null;
 }

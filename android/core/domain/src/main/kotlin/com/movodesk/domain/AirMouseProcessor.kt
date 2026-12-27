@@ -7,9 +7,9 @@ import kotlin.math.sign
 data class AirMouseConfig(
     val sensitivity: Float = 950.0f,
     val baseSmoothingAlpha: Float = 0.35f,
-    val deadZoneRadPerSec: Float = 0.035f,
+    val deadZoneRadPerSec: Float = 0.028f,
     val maxAngularRateRadPerSec: Float = 6.0f,
-    val curveExponent: Float = 1.35f,
+    val curveExponent: Float = 1.38f,
     val rotationDegrees: Int = 0,
     val invertX: Boolean = false,
     val invertY: Boolean = false
@@ -70,10 +70,10 @@ class AirMouseProcessor(
         val dzX = applyDeadZone(rateX - biasX, config.deadZoneRadPerSec)
         val dzY = applyDeadZone(rateY - biasY, config.deadZoneRadPerSec)
 
-        // Adaptive low-pass filter: higher alpha on fast flicks for low perceived lag.
+        // Precision EMA smoothing: silky-steady for small movements, near-instant on quick flicks.
         val speed = maxOf(abs(dzX), abs(dzY))
-        val adaptiveAlpha = (config.baseSmoothingAlpha + (speed / maxRate) * 0.55)
-            .coerceIn(0.08, 0.95)
+        val adaptiveAlpha = (config.baseSmoothingAlpha + (speed / maxRate) * 0.72)
+            .coerceIn(0.22, 0.97)
         filteredX += adaptiveAlpha * (dzX - filteredX)
         filteredY += adaptiveAlpha * (dzY - filteredY)
 

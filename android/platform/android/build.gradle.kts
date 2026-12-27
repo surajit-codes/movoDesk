@@ -28,4 +28,5 @@ kotlin {
 dependencies {
     implementation(project(":core:domain"))
     implementation(project(":core:protocol"))
+    implementation(libs.kotlinx.coroutines.core)
 }

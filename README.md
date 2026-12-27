@@ -1,31 +1,22 @@
 # MovoDesk
 
-MovoDesk turns an Android smartphone into a wireless controller for a Windows PC over the local network (with Bluetooth LE support planned). No cloud backend or account is required.
+MovoDesk turns an Android smartphone into a wireless air mouse, trackpad, keyboard, and PC remote for Windows over the local network or Bluetooth LE. No cloud backend or account is required.
 
 ## Status
 
-Currently at Milestone 2 (Wi-Fi transport and secure pairing):
+Currently at **v1.x** (Wi-Fi primary, BLE GATT secondary):
 
-- **Done:** Shared `v1` protocol codecs (JSON control envelopes + little-endian binary fast-path frames), sliding replay window, `ECDSA P-256` DER/IEEE P1363 helpers, golden cross-language test vectors, local `wss://` WebSocket server (Windows) and client (Android), mDNS discovery, DPAPI and Android Keystore key storage, QR pairing URI and manual 6-digit SAS numeric comparison, rate limiting, revocation, and unit tests.
-- **Pending:** Windows `SendInput` injection, Android trackpad/keyboard/remote controls, air-mouse sensor fusion, BLE GATT hardware spike and transport, and camera QR scanning.
+- **Windows host:** Dark obsidian/emerald WPF app with scannable QR pairing, `wss://` WebSocket server (mDNS discovery), `BLE GATT` server with mandatory `ECDH P-256` + `HKDF-SHA256` + `AES-256-GCM` encryption, DPAPI credential storage, Win32 `SendInput`, `InputStateTracker` cleanup, UIPI detection, system tray, autostart, and opt-in screenshot/frame-sequence recording.
+- **Android client:** Dark-first Jetpack Compose app with offline CameraX + ML Kit QR scanning, mDNS auto-discovery, full-bleed trackpad, sectioned keyboard + numpad, session-scoped air mouse, PC remote with presenter timer, and Wi-Fi / BLE switcher.
+- **Shared protocol (`protocol/`):** Language-agnostic `v1` JSON control envelopes + little-endian binary Fast Path frames with golden cross-language test vectors.
+- **Hardware note:** BLE GATT interoperability is verified on `Realtek USB\VID_0BDA&PID_B85C` + Android 15 (`I2301`). Other adapters remain untested; Wi-Fi stays the primary transport.
 
 ## Architecture
 
-MovoDesk is a monorepo with strict inward dependencies:
-
-- `protocol/` — Language-agnostic `v1` schemas and golden test vectors shared by Windows and Android tests.
-- `windows/` — C# / .NET 10 LTS host solution (`MovoDesk.sln`):
-  - `MovoDesk.Protocol` — Pure codecs, framing, replay window, and signature format helpers.
-  - `MovoDesk.Core` — Session state machine, pairing policy, rate limiting, and platform interfaces.
-  - `MovoDesk.Infrastructure` — Kestrel `wss://` server, mDNS announcer, and DPAPI key/trust stores.
-  - `MovoDesk.Platform.Windows` — Reserved for Win32 OS integrations.
-  - `MovoDesk.Desktop` — WPF host UI and composition root.
-- `android/` — Kotlin / Jetpack Compose client:
-  - `:core:protocol` — Pure JVM codecs, framing, replay window, and signature helpers.
-  - `:core:domain` — Pure JVM pairing models, transcript builders, SAS derivation, and backoff.
-  - `:data:transport` — OkHttp pinned-TLS WebSocket client and `NsdManager` mDNS discovery.
-  - `:platform:android` — Android Keystore `ECDSA P-256` identity and paired host store.
-  - `:app` — Jetpack Compose UI.
+- `assets/brand/` — Scalable SVG brand marks (dark, light, and glyph variants).
+- `protocol/` — Shared `v1` schemas and golden test vectors verified by both C# and Kotlin tests.
+- `windows/` — C# / .NET 10 LTS host (`MovoDesk.sln`): `Protocol`, `Core`, `Infrastructure`, `Platform.Windows`, `Desktop`, and unit tests.
+- `android/` — Kotlin / Jetpack Compose client: `:core:protocol`, `:core:domain`, `:data:transport`, `:platform:android`, and `:app`.
 
 ## Prerequisites
 
@@ -45,10 +36,11 @@ dotnet build MovoDesk.sln -c Debug
 dotnet test MovoDesk.sln -c Debug --no-build
 ```
 
-Run the desktop host:
+Run or publish the desktop host:
 
 ```powershell
 dotnet run --project src\MovoDesk.Desktop\MovoDesk.Desktop.csproj
+dotnet publish src\MovoDesk.Desktop\MovoDesk.Desktop.csproj -c Release -r win-x64 --no-self-contained -o publish\win-x64
 ```
 
 ### Android

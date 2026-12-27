@@ -154,4 +154,67 @@ public sealed class CaptureConsentTests
         Assert.False(cap.IsRecording);
         Assert.Equal(1, cap.StopCalls);
     }
+
+    [Fact]
+    public async Task FileUpload_IssuesSingleUseToken_AndSanitizesPathTraversal()
+    {
+        var (mgr, sid, sender, _) = await CreateAuthedAsync(allowShot: false, allowRec: false);
+
+        await mgr.HandleTextMessageAsync(sid, Env(3, "file.upload_init", new { fileName = "../../secret.jpg", sizeBytes = 1024 }), default);
+        var ready = sender.Sent.Last(m => m.Type == "file.upload_ready");
+        string token = ready.Payload.GetProperty("uploadToken").GetString()!;
+        Assert.Equal("secret.jpg", ready.Payload.GetProperty("fileName").GetString());
+
+        Assert.True(mgr.ConsumeUploadToken(token, out string safeName, out long maxBytes));
+        Assert.Equal("secret.jpg", safeName);
+        Assert.Equal(1024, maxBytes);
+        // Token must be single-use.
+        Assert.False(mgr.ConsumeUploadToken(token, out _, out _));
+    }
+
+    [Fact]
+    public async Task ScreenPreview_GatedByConsent_AndRejectedWhenDisabled()
+    {
+        var (mgr, sid, sender, _) = await CreateAuthedAsync(allowShot: false, allowRec: false);
+
+        await mgr.HandleTextMessageAsync(sid, Env(3, "capture.preview_start", new { }), default);
+        Assert.Contains(sender.Sent, m => m.Type == "error" && m.Payload.GetProperty("code").GetString() == "CAPABILITY_UNSUPPORTED");
+        Assert.False(mgr.GetSnapshot().IsPreviewActive);
+    }
+
+    [Fact]
+    public async Task ClipboardSync_GatedByConsent_AndSendsAckWhenEnabled()
+    {
+        var (mgr, sid, sender, _) = await CreateAuthedAsync(allowShot: false, allowRec: false);
+        string? consentPrompt = null;
+        mgr.CaptureConsentNeeded += kind => consentPrompt = kind;
+
+        await mgr.HandleTextMessageAsync(sid, Env(3, "clipboard.text", new { text = "https://example.com" }), default);
+        Assert.Equal("clipboard", consentPrompt);
+        Assert.Contains(sender.Sent, m => m.Type == "error" && m.Payload.GetProperty("code").GetString() == "CAPABILITY_UNSUPPORTED");
+
+        mgr.CaptureConsent.AllowClipboardSync = true;
+        string? received = null;
+        mgr.ClipboardTextReceived += t => received = t;
+
+        await mgr.HandleTextMessageAsync(sid, Env(4, "clipboard.text", new { text = "https://example.com" }), default);
+        Assert.Equal("https://example.com", received);
+        Assert.Contains(sender.Sent, m => m.Type == "clipboard.ack" && m.Payload.GetProperty("ok").GetBoolean());
+        Assert.Contains(sender.Sent, m => m.Type == "clipboard.result" && m.Payload.GetProperty("ok").GetBoolean());
+    }
+
+    [Fact]
+    public async Task ClipboardSync_ReturnsNackWithReason_WhenWriterFails()
+    {
+        var (mgr, sid, sender, _) = await CreateAuthedAsync(allowShot: false, allowRec: false);
+        mgr.CaptureConsent.AllowClipboardSync = true;
+        mgr.ClipboardTextWriter = _ => Task.FromResult(new ClipboardWriteResult(false, "text", 11, "CLIPBRD_E_CANT_OPEN (0x800401D0): locked"));
+
+        await mgr.HandleTextMessageAsync(sid, Env(3, "clipboard.text", new { text = "hello world" }), default);
+        var result = sender.Sent.LastOrDefault(m => m.Type == "clipboard.result");
+        Assert.NotNull(result);
+        Assert.False(result!.Payload.GetProperty("ok").GetBoolean());
+        Assert.Contains("CLIPBRD_E_CANT_OPEN", result.Payload.GetProperty("reason").GetString());
+        Assert.DoesNotContain(sender.Sent, m => m.Type == "clipboard.ack");
+    }
 }

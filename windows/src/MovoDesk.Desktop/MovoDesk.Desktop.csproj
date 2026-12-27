@@ -5,7 +5,15 @@
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
     <RootNamespace>MovoDesk.Desktop</RootNamespace>
+    <ApplicationIcon>Assets\movodesk.ico</ApplicationIcon>
   </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="Assets\Cursors\*.png" />
+    <Resource Include="Assets\movodesk.ico" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="QRCoder" Version="1.6.0" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\MovoDesk.Protocol\MovoDesk.Protocol.csproj" />
     <ProjectReference Include="..\MovoDesk.Core\MovoDesk.Core.csproj" />
