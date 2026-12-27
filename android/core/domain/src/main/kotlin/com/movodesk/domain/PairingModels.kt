@@ -55,6 +55,7 @@ data class ConnectionSnapshot(
     val transportLabel: String = "Wi-Fi (wss://)",
     val lastRttMs: Long? = null,
     val pendingSasCode: String? = null,
+    val warningCode: String? = null,
     val statusMessage: String = "Disconnected"
 )
 

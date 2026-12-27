@@ -3,6 +3,7 @@ package com.movodesk.app
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,14 +20,19 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -34,6 +40,7 @@ import com.movodesk.data.transport.MdnsDiscoveryClient
 import com.movodesk.data.transport.MovoDeskSessionClient
 import com.movodesk.domain.PairedHost
 import com.movodesk.domain.PairingUriParser
+import com.movodesk.domain.SessionState
 import com.movodesk.platform.android.AndroidKeystoreIdentity
 import com.movodesk.platform.android.PairedHostStore
 
@@ -71,7 +78,7 @@ class MainActivity : ComponentActivity() {
 
             MaterialTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    MovoDeskM2Screen(
+                    MovoDeskAppShell(
                         deviceName = identity.deviceName,
                         deviceId = identity.deviceId,
                         sessionClient = sessionClient,
@@ -89,7 +96,92 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun MovoDeskM2Screen(
+private fun MovoDeskAppShell(
+    deviceName: String,
+    deviceId: String,
+    sessionClient: MovoDeskSessionClient,
+    mdns: MdnsDiscoveryClient,
+    pairedHosts: List<PairedHost>,
+    onRemoveHost: (String) -> Unit
+) {
+    val snapshot by sessionClient.snapshot.collectAsState()
+    val tabs = listOf("Connect", "Trackpad", "Keyboard", "Remote")
+    var selectedTab by remember { mutableIntStateOf(0) }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Persistent connection banner
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    if (snapshot.state == SessionState.AUTHENTICATED)
+                        MaterialTheme.colorScheme.primaryContainer
+                    else
+                        MaterialTheme.colorScheme.surfaceVariant
+                )
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text(
+                    text = "MovoDesk • ${snapshot.state}",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "${snapshot.transportLabel} • RTT: ${snapshot.lastRttMs?.let { "$it ms" } ?: "—"}",
+                    style = MaterialTheme.typography.labelSmall
+                )
+            }
+            if (snapshot.state != SessionState.CLOSED) {
+                TextButton(onClick = { sessionClient.disconnect() }) { Text("Disconnect") }
+            }
+        }
+
+        // Warning banner for UIPI_BLOCKED / SESSION_BUSY
+        snapshot.warningCode?.let { code ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.errorContainer)
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (code == "UIPI_BLOCKED")
+                        "Foreground window is elevated (UIPI blocked)"
+                    else
+                        snapshot.statusMessage,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer
+                )
+                TextButton(onClick = { sessionClient.clearWarning() }) { Text("Dismiss") }
+            }
+        }
+
+        TabRow(selectedTabIndex = selectedTab) {
+            tabs.forEachIndexed { idx, title ->
+                Tab(
+                    selected = selectedTab == idx,
+                    onClick = { selectedTab = idx },
+                    text = { Text(title) }
+                )
+            }
+        }
+
+        when (selectedTab) {
+            0 -> ConnectScreen(deviceName, deviceId, sessionClient, mdns, pairedHosts, onRemoveHost)
+            1 -> TrackpadScreen(sessionClient)
+            2 -> KeyboardScreen(sessionClient)
+            3 -> RemoteScreen(sessionClient)
+        }
+    }
+}
+
+@Composable
+private fun ConnectScreen(
     deviceName: String,
     deviceId: String,
     sessionClient: MovoDeskSessionClient,
@@ -110,51 +202,23 @@ private fun MovoDeskM2Screen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("MovoDesk", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Text(
-            "Milestone 2 — Wi-Fi WebSocket (wss://) & Secure Pairing",
-            style = MaterialTheme.typography.bodySmall
-        )
         Text("This device: $deviceName ($deviceId)", style = MaterialTheme.typography.labelSmall)
+        Text(snapshot.statusMessage, style = MaterialTheme.typography.bodySmall)
 
-        // Connection status card
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Connection Status", fontWeight = FontWeight.SemiBold)
-                Text("State: ${snapshot.state}")
-                Text("Transport: ${snapshot.transportLabel}")
-                Text("RTT: ${snapshot.lastRttMs?.let { "$it ms" } ?: "—"}")
-                Text(snapshot.statusMessage, style = MaterialTheme.typography.bodySmall)
-                Spacer(modifier = Modifier.height(4.dp))
-                OutlinedButton(onClick = { sessionClient.disconnect() }) {
-                    Text("Disconnect")
-                }
-            }
-        }
-
-        // SAS verification prompt
         snapshot.pendingSasCode?.let { sas ->
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Verify 6-Digit SAS Code", fontWeight = FontWeight.SemiBold)
                     Text(sas, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                    Text(
-                        "Confirm this code matches the code shown on your Windows PC before approving.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
+                    Text("Confirm this code matches your Windows PC.", style = MaterialTheme.typography.bodySmall)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { sessionClient.confirmSasMatch() }) {
-                            Text("Codes Match")
-                        }
-                        OutlinedButton(onClick = { sessionClient.disconnect() }) {
-                            Text("Cancel")
-                        }
+                        Button(onClick = { sessionClient.confirmSasMatch() }) { Text("Codes Match") }
+                        OutlinedButton(onClick = { sessionClient.disconnect() }) { Text("Cancel") }
                     }
                 }
             }
         }
 
-        // QR Pairing URI entry
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("QR Pairing (Paste URI)", fontWeight = FontWeight.SemiBold)
@@ -169,22 +233,18 @@ private fun MovoDeskM2Screen(
                 )
                 Button(onClick = {
                     try {
-                        val payload = PairingUriParser.parse(qrUriInput)
-                        sessionClient.connectQrPairing(payload)
+                        sessionClient.connectQrPairing(PairingUriParser.parse(qrUriInput))
                     } catch (ex: Exception) {
                         localError = ex.message
                     }
-                }) {
-                    Text("Pair with QR URI")
-                }
+                }) { Text("Pair with QR URI") }
                 localError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         }
 
-        // Manual SAS Pairing
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Manual IP Pairing (SAS Numeric Comparison)", fontWeight = FontWeight.SemiBold)
+                Text("Manual IP Pairing (SAS)", fontWeight = FontWeight.SemiBold)
                 OutlinedTextField(
                     value = manualEndpoint,
                     onValueChange = { manualEndpoint = it },
@@ -197,7 +257,6 @@ private fun MovoDeskM2Screen(
             }
         }
 
-        // Discovered hosts (mDNS)
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Discovered Hosts (mDNS)", fontWeight = FontWeight.SemiBold)
@@ -207,22 +266,20 @@ private fun MovoDeskM2Screen(
                     discovered.forEach { host ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("${host.serviceName} (${host.hostAddress}:${host.port})")
                             OutlinedButton(onClick = {
                                 manualEndpoint = "${host.hostAddress}:${host.port}"
                                 sessionClient.connectManualSasPairing(manualEndpoint)
-                            }) {
-                                Text("Pair")
-                            }
+                            }) { Text("Pair") }
                         }
                     }
                 }
             }
         }
 
-        // Paired hosts list
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Paired PCs", fontWeight = FontWeight.SemiBold)
@@ -232,24 +289,22 @@ private fun MovoDeskM2Screen(
                     pairedHosts.forEach { host ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column {
                                 Text(host.hostName, fontWeight = FontWeight.SemiBold)
                                 Text(host.endpoint, style = MaterialTheme.typography.labelSmall)
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Button(onClick = { sessionClient.connectPairedHost(host) }) {
-                                    Text("Connect")
-                                }
-                                OutlinedButton(onClick = { onRemoveHost(host.hostId) }) {
-                                    Text("Forget")
-                                }
+                                Button(onClick = { sessionClient.connectPairedHost(host) }) { Text("Connect") }
+                                OutlinedButton(onClick = { onRemoveHost(host.hostId) }) { Text("Forget") }
                             }
                         }
                     }
                 }
             }
         }
+        Spacer(modifier = Modifier.height(12.dp))
     }
 }

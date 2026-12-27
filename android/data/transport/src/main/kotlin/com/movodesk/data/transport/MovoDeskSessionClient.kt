@@ -5,9 +5,14 @@ import com.movodesk.domain.CryptoTranscripts
 import com.movodesk.domain.PairedHost
 import com.movodesk.domain.QrPairingPayload
 import com.movodesk.domain.SessionState
+import com.movodesk.protocol.BinaryFrame
+import com.movodesk.protocol.BinaryFrameCodec
 import com.movodesk.protocol.ControlEnvelope
 import com.movodesk.protocol.ControlEnvelopeCodec
+import com.movodesk.protocol.MouseButtonAction
+import com.movodesk.protocol.MouseButtonCode
 import com.movodesk.protocol.ProtocolConstants
+import okio.ByteString.Companion.toByteString
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -61,6 +66,9 @@ class MovoDeskSessionClient(
     private var webSocket: WebSocket? = null
     private var heartbeatJob: Job? = null
     private var outboundSeq: UInt = 0u
+    // Single shared wrapping uint16 sequence counter for ALL binary opcodes (0x01, 0x02, 0x03).
+    private var fastPathSeq: UShort = 0u
+    private val fastPathLock = Any()
     private var activeEndpoint: String = ""
     private var activeHostId: String = ""
     private var activeHostName: String = ""
@@ -99,6 +107,72 @@ class MovoDeskSessionClient(
         _snapshot.value = _snapshot.value.copy(
             statusMessage = "Waiting for host approval..."
         )
+    }
+
+    // --- Authenticated Fast Path Binary Commands (shared uint16 seq; never mixed with JSON button events) ---
+
+    fun sendPointerDelta(dx: Short, dy: Short, isAirMouse: Boolean = false, coalesced: Boolean = false) {
+        if (dx == 0.toShort() && dy == 0.toShort()) return
+        sendBinaryIfAuthenticated { seq ->
+            BinaryFrame.PointerDelta(seq, dx, dy, isAirMouse, coalesced)
+        }
+    }
+
+    fun sendScrollDelta(scrollX: Short, scrollY: Short) {
+        if (scrollX == 0.toShort() && scrollY == 0.toShort()) return
+        sendBinaryIfAuthenticated { seq ->
+            BinaryFrame.ScrollDelta(seq, scrollX, scrollY)
+        }
+    }
+
+    fun sendMouseButton(button: MouseButtonCode, action: MouseButtonAction) {
+        sendBinaryIfAuthenticated { seq ->
+            BinaryFrame.ButtonEvent(seq, button, action)
+        }
+    }
+
+    // --- Authenticated Control Plane Commands ---
+
+    fun sendText(text: String) {
+        if (_snapshot.value.state != SessionState.AUTHENTICATED || text.isEmpty()) return
+        sendControl("input.text", buildJsonObject { put("text", text) })
+    }
+
+    fun sendKey(key: String, action: String = "press", modifiers: Int = 0) {
+        if (_snapshot.value.state != SessionState.AUTHENTICATED) return
+        sendControl(
+            "input.key",
+            buildJsonObject {
+                put("key", key)
+                put("action", action)
+                put("modifiers", modifiers)
+            }
+        )
+    }
+
+    fun sendMediaAction(action: String) {
+        if (_snapshot.value.state != SessionState.AUTHENTICATED) return
+        sendControl("media.action", buildJsonObject { put("action", action) })
+    }
+
+    fun sendSystemAction(action: String) {
+        if (_snapshot.value.state != SessionState.AUTHENTICATED) return
+        sendControl("system.action", buildJsonObject { put("action", action) })
+    }
+
+    fun clearWarning() {
+        _snapshot.value = _snapshot.value.copy(warningCode = null)
+    }
+
+    private fun sendBinaryIfAuthenticated(buildFrame: (UShort) -> BinaryFrame) {
+        if (_snapshot.value.state != SessionState.AUTHENTICATED) return
+        val ws = webSocket ?: return
+        val frameBytes = synchronized(fastPathLock) {
+            val seq = fastPathSeq
+            fastPathSeq = (fastPathSeq + 1u).toUShort()
+            BinaryFrameCodec.encode(buildFrame(seq))
+        }
+        ws.send(frameBytes.toByteString())
     }
 
     fun disconnect() {
@@ -275,9 +349,13 @@ class MovoDeskSessionClient(
             }
 
             "auth.ok" -> {
+                synchronized(fastPathLock) {
+                    fastPathSeq = 0u // Reset shared binary seq strictly on new authenticated session
+                }
                 _snapshot.value = _snapshot.value.copy(
                     state = SessionState.AUTHENTICATED,
                     pendingSasCode = null,
+                    warningCode = null,
                     statusMessage = "Connected & Authenticated"
                 )
                 startHeartbeat()
@@ -292,7 +370,11 @@ class MovoDeskSessionClient(
             "error" -> {
                 val code = env.payload["code"]?.jsonPrimitive?.content ?: "ERROR"
                 val msg = env.payload["message"]?.jsonPrimitive?.content ?: code
-                _snapshot.value = _snapshot.value.copy(statusMessage = "$code: $msg")
+                val warning = if (code == "UIPI_BLOCKED" || code == "SESSION_BUSY") code else _snapshot.value.warningCode
+                _snapshot.value = _snapshot.value.copy(
+                    warningCode = warning,
+                    statusMessage = "$code: $msg"
+                )
             }
         }
     }
