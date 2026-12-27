@@ -1,0 +1,711 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using MovoDesk.Protocol;
+
+namespace MovoDesk.Core;
+
+/// <summary>
+/// Single authority for session state transitions, QR/SAS pairing, ECDSA P-256 auth,
+/// monotonic per-connection control seq, single-active-session policy, and cleanup.
+/// </summary>
+public sealed class SessionManager
+{
+    public static readonly TimeSpan PairingWindowDuration = TimeSpan.FromSeconds(120);
+    public static readonly TimeSpan UnauthTimeout = TimeSpan.FromSeconds(10);
+    public static readonly TimeSpan ApprovalTimeout = TimeSpan.FromSeconds(30);
+    public static readonly TimeSpan HeartbeatTimeout = TimeSpan.FromSeconds(3);
+
+    private readonly object _lock = new();
+    private readonly IHostIdentityProvider _hostIdentity;
+    private readonly ITrustedDeviceStore _deviceStore;
+    private readonly IEcdsaVerifier _verifier;
+    private readonly IInputInjector _inputInjector;
+    private readonly IClock _clock;
+    private readonly PairingRateLimiter _rateLimiter;
+    private readonly Func<string, bool>? _allowPreemptCallback;
+
+    private readonly Dictionary<string, SessionContext> _sessions = [];
+    private string? _activeAuthenticatedSessionId;
+    private ActivePairingWindow? _pairingWindow;
+
+    public event Action<SessionSnapshot>? SnapshotChanged;
+    public event Action<PairingApprovalRequest>? PairingApprovalRequested;
+
+    public SessionManager(
+        IHostIdentityProvider hostIdentity,
+        ITrustedDeviceStore deviceStore,
+        IEcdsaVerifier verifier,
+        IInputInjector inputInjector,
+        IClock? clock = null,
+        Func<string, bool>? allowPreemptCallback = null)
+    {
+        _hostIdentity = hostIdentity;
+        _deviceStore = deviceStore;
+        _verifier = verifier;
+        _inputInjector = inputInjector;
+        _clock = clock ?? SystemClock.Instance;
+        _rateLimiter = new PairingRateLimiter(_clock);
+        _allowPreemptCallback = allowPreemptCallback;
+    }
+
+    public SessionSnapshot GetSnapshot()
+    {
+        lock (_lock)
+        {
+            ExpirePairingWindowIfNeeded_Locked();
+            SessionContext? active = _activeAuthenticatedSessionId is not null &&
+                                     _sessions.TryGetValue(_activeAuthenticatedSessionId, out var ctx)
+                ? ctx
+                : null;
+
+            return new SessionSnapshot(
+                ActiveSessionId: active?.SessionId,
+                ActiveDeviceId: active?.DeviceId,
+                ActiveDeviceName: active?.DeviceName,
+                State: active?.State ?? SessionState.Closed,
+                LastRttMs: active?.LastRttMs,
+                PairingActive: _pairingWindow is not null,
+                PairingExpiresAtUtc: _pairingWindow?.ExpiresAtUtc,
+                PairingTokenBase64Url: _pairingWindow is { TokenConsumed: false } ? _pairingWindow.TokenBase64Url : null
+            );
+        }
+    }
+
+    public ActivePairingWindow StartPairingWindow()
+    {
+        ActivePairingWindow window;
+        lock (_lock)
+        {
+            byte[] token = RandomNumberGenerator.GetBytes(16);
+            window = new ActivePairingWindow(
+                TokenBytes: token,
+                TokenBase64Url: CryptoTranscripts.ToBase64Url(token),
+                ExpiresAtUtc: _clock.UtcNow + PairingWindowDuration,
+                TokenConsumed: false,
+                FailuresInWindow: 0
+            );
+            _pairingWindow = window;
+        }
+        RaiseSnapshotChanged();
+        return window;
+    }
+
+    public void StopPairingWindow()
+    {
+        lock (_lock)
+        {
+            _pairingWindow = null;
+        }
+        RaiseSnapshotChanged();
+    }
+
+    public string RegisterSession(string remoteIp, IConnectionSender sender)
+    {
+        string sessionId = Guid.NewGuid().ToString("N");
+        lock (_lock)
+        {
+            _sessions[sessionId] = new SessionContext(sessionId, remoteIp, sender, _clock.UtcNow);
+        }
+        return sessionId;
+    }
+
+    public async Task HandleTextMessageAsync(string sessionId, string rawJson, CancellationToken ct)
+    {
+        ControlEnvelope env;
+        try
+        {
+            env = ControlEnvelopeCodec.Decode(rawJson);
+        }
+        catch (Exception ex)
+        {
+            await SendErrorAsync(sessionId, "MALFORMED_FRAME", ex.Message, fatal: true, ct);
+            await CleanupSessionAsync(sessionId, "MALFORMED_FRAME", ct);
+            return;
+        }
+
+        SessionContext? ctx;
+        lock (_lock)
+        {
+            if (!_sessions.TryGetValue(sessionId, out ctx))
+            {
+                return;
+            }
+            if (env.Sequence <= ctx.LastInboundControlSeq)
+            {
+                // Strictly monotonic per socket connection
+                ctx = null;
+            }
+            else
+            {
+                ctx.LastInboundControlSeq = env.Sequence;
+                ctx.LastSeenUtc = _clock.UtcNow;
+            }
+        }
+
+        if (ctx is null)
+        {
+            await SendErrorAsync(sessionId, "MALFORMED_FRAME", "Control seq must be strictly increasing per connection.", fatal: true, ct);
+            await CleanupSessionAsync(sessionId, "SEQ_REPLAY", ct);
+            return;
+        }
+
+        switch (env.Type)
+        {
+            case "session.hello":
+                await HandleHelloAsync(ctx, env, ct);
+                break;
+            case "pair.request":
+                await HandleQrPairRequestAsync(ctx, env, ct);
+                break;
+            case "pair.sas_init":
+                await HandleSasInitAsync(ctx, env, ct);
+                break;
+            case "pair.sas_confirm":
+                await HandleSasConfirmAsync(ctx, env, ct);
+                break;
+            case "auth.response":
+                await HandleAuthResponseAsync(ctx, env, ct);
+                break;
+            case "session.ping":
+                await HandlePingAsync(ctx, env, ct);
+                break;
+            case "session.bye":
+                await CleanupSessionAsync(sessionId, "CLIENT_BYE", ct);
+                break;
+            default:
+                if (ctx.State != SessionState.Authenticated)
+                {
+                    await SendErrorAsync(sessionId, "UNAUTHENTICATED", $"Message '{env.Type}' requires authentication.", fatal: true, ct);
+                    await CleanupSessionAsync(sessionId, "UNAUTHENTICATED", ct);
+                }
+                else
+                {
+                    await SendErrorAsync(sessionId, "CAPABILITY_UNSUPPORTED", $"Message '{env.Type}' is not enabled in Milestone 2.", fatal: false, ct);
+                }
+                break;
+        }
+    }
+
+    public async Task ApprovePendingPairingAsync(string sessionId, CancellationToken ct)
+    {
+        SessionContext? ctx;
+        PairedDevice? saved = null;
+
+        lock (_lock)
+        {
+            if (!_sessions.TryGetValue(sessionId, out ctx) ||
+                ctx.State != SessionState.PairingPending ||
+                ctx.PendingPublicKeySpki is null ||
+                ctx.DeviceId is null ||
+                ctx.DeviceName is null)
+            {
+                return;
+            }
+
+            if (ctx.PendingSasMode && !ctx.ClientSasConfirmed)
+            {
+                return;
+            }
+
+            saved = new PairedDevice(
+                DeviceId: ctx.DeviceId,
+                DeviceName: ctx.DeviceName,
+                PublicKeySpkiBase64Url: CryptoTranscripts.ToBase64Url(ctx.PendingPublicKeySpki),
+                PairedAtUtc: _clock.UtcNow
+            );
+            _deviceStore.SaveDevice(saved);
+            ctx.PendingPublicKeySpki = null;
+            ctx.PendingSasMode = false;
+            ctx.ClientSasConfirmed = false;
+            ctx.State = SessionState.HelloExchanged;
+            _pairingWindow = null;
+        }
+
+        await SendEnvelopeAsync(ctx, "pair.complete", null, new
+        {
+            hostId = _hostIdentity.HostId,
+            deviceId = saved.DeviceId,
+            pairedAtUtc = saved.PairedAtUtc.ToUnixTimeMilliseconds()
+        }, ct);
+
+        await IssueAuthChallengeAsync(ctx, ct);
+        RaiseSnapshotChanged();
+    }
+
+    public async Task RejectPendingPairingAsync(string sessionId, CancellationToken ct)
+    {
+        await SendErrorAsync(sessionId, "PAIR_TOKEN_INVALID", "Pairing rejected by host user.", fatal: true, ct);
+        await CleanupSessionAsync(sessionId, "PAIR_REJECTED", ct);
+    }
+
+    public async Task RevokeDeviceAsync(string deviceId, CancellationToken ct)
+    {
+        _deviceStore.RemoveDevice(deviceId);
+        List<string> toClose;
+        lock (_lock)
+        {
+            toClose = _sessions.Values
+                .Where(s => string.Equals(s.DeviceId, deviceId, StringComparison.Ordinal))
+                .Select(s => s.SessionId)
+                .ToList();
+        }
+        foreach (string sid in toClose)
+        {
+            await SendErrorAsync(sid, "AUTH_FAILED", "Device trust revoked by host.", fatal: true, ct);
+            await CleanupSessionAsync(sid, "DEVICE_REVOKED", ct);
+        }
+        RaiseSnapshotChanged();
+    }
+
+    public async Task CleanupSessionAsync(string sessionId, string reason, CancellationToken ct)
+    {
+        SessionContext? removed;
+        bool wasActive = false;
+        lock (_lock)
+        {
+            if (!_sessions.Remove(sessionId, out removed))
+            {
+                return;
+            }
+            removed.State = SessionState.Closed;
+            if (_activeAuthenticatedSessionId == sessionId)
+            {
+                _activeAuthenticatedSessionId = null;
+                wasActive = true;
+            }
+        }
+
+        if (wasActive)
+        {
+            _inputInjector.ReleaseAllActiveInputs();
+        }
+
+        try
+        {
+            await removed.Sender.CloseAsync(reason, ct);
+        }
+        catch
+        {
+            // Ignore socket close errors during teardown.
+        }
+        RaiseSnapshotChanged();
+    }
+
+    private async Task HandleHelloAsync(SessionContext ctx, ControlEnvelope env, CancellationToken ct)
+    {
+        int major = env.Payload.TryGetProperty("major", out var majEl) ? majEl.GetInt32() : ProtocolConstants.MajorVersion;
+        if (major != ProtocolConstants.MajorVersion)
+        {
+            await SendErrorAsync(ctx.SessionId, "UNSUPPORTED_VERSION", $"Host supports v{ProtocolConstants.MajorVersion}.", fatal: true, ct);
+            await CleanupSessionAsync(ctx.SessionId, "UNSUPPORTED_VERSION", ct);
+            return;
+        }
+
+        string deviceId = env.Payload.TryGetProperty("deviceId", out var devEl) ? devEl.GetString() ?? "" : "";
+        string deviceName = env.Payload.TryGetProperty("deviceName", out var nameEl) ? nameEl.GetString() ?? "Android Device" : "Android Device";
+        if (string.IsNullOrWhiteSpace(deviceId))
+        {
+            await SendErrorAsync(ctx.SessionId, "MALFORMED_FRAME", "session.hello requires deviceId.", fatal: true, ct);
+            await CleanupSessionAsync(ctx.SessionId, "MALFORMED_FRAME", ct);
+            return;
+        }
+
+        lock (_lock)
+        {
+            ctx.DeviceId = deviceId;
+            ctx.DeviceName = deviceName;
+            ctx.State = SessionState.HelloExchanged;
+        }
+
+        await SendEnvelopeAsync(ctx, "session.hello_ack", env.Id, new
+        {
+            hostId = _hostIdentity.HostId,
+            major = ProtocolConstants.MajorVersion,
+            minor = ProtocolConstants.MinorVersion,
+            maxJsonFrameBytes = ProtocolConstants.MaxJsonFrameBytes,
+            pointerScale = ProtocolConstants.DefaultPointerScale,
+            capabilities = new[] { "trackpad", "keyboard_unicode", "keyboard_keys", "media_controls", "binary_fast_path" }
+        }, ct);
+
+        if (_deviceStore.FindDevice(deviceId) is not null)
+        {
+            await IssueAuthChallengeAsync(ctx, ct);
+        }
+    }
+
+    private async Task HandleQrPairRequestAsync(SessionContext ctx, ControlEnvelope env, CancellationToken ct)
+    {
+        if (!TryGetRequiredString(env.Payload, "publicKeySpki", out string spkiB64) ||
+            !TryGetRequiredString(env.Payload, "pairToken", out string tokenB64))
+        {
+            await FailPairingAsync(ctx, "MALFORMED_FRAME", "pair.request missing publicKeySpki or pairToken.", ct);
+            return;
+        }
+
+        string deviceName = env.Payload.TryGetProperty("deviceName", out var nameEl)
+            ? nameEl.GetString() ?? ctx.DeviceName ?? "Android Device"
+            : ctx.DeviceName ?? "Android Device";
+
+        byte[] suppliedToken;
+        byte[] pubKeySpki;
+        try
+        {
+            suppliedToken = CryptoTranscripts.FromBase64Url(tokenB64);
+            pubKeySpki = CryptoTranscripts.FromBase64Url(spkiB64);
+        }
+        catch (FormatException)
+        {
+            await FailPairingAsync(ctx, "PAIR_TOKEN_INVALID", "Invalid Base64url encoding in pair.request.", ct);
+            return;
+        }
+
+        lock (_lock)
+        {
+            ExpirePairingWindowIfNeeded_Locked();
+            if (_rateLimiter.IsIpBlocked(ctx.RemoteIp))
+            {
+                _ = SendErrorAsync(ctx.SessionId, "RATE_LIMITED", "Too many failed pairing attempts from this IP.", fatal: true, ct);
+                _ = CleanupSessionAsync(ctx.SessionId, "RATE_LIMITED", ct);
+                return;
+            }
+
+            if (_pairingWindow is null || _pairingWindow.TokenConsumed ||
+                !CryptographicOperations.FixedTimeEquals(_pairingWindow.TokenBytes, suppliedToken))
+            {
+                RecordPairingFailure_Locked(ctx.RemoteIp);
+                goto TokenInvalid;
+            }
+
+            _pairingWindow = _pairingWindow with { TokenConsumed = true };
+            ctx.DeviceName = deviceName;
+            ctx.PendingPublicKeySpki = pubKeySpki;
+            ctx.PendingSasMode = false;
+            ctx.State = SessionState.PairingPending;
+            RaiseSnapshotChanged();
+            PairingApprovalRequested?.Invoke(new PairingApprovalRequest(
+                ctx.SessionId, ctx.DeviceId ?? "unknown", deviceName, "QR", null, ctx.RemoteIp));
+            return;
+        }
+
+    TokenInvalid:
+        await SendErrorAsync(ctx.SessionId, "PAIR_TOKEN_INVALID", "Pairing token is invalid, expired, or already used.", fatal: true, ct);
+        await CleanupSessionAsync(ctx.SessionId, "PAIR_TOKEN_INVALID", ct);
+    }
+
+    private async Task HandleSasInitAsync(SessionContext ctx, ControlEnvelope env, CancellationToken ct)
+    {
+        if (!TryGetRequiredString(env.Payload, "publicKeySpki", out string spkiB64) ||
+            !TryGetRequiredString(env.Payload, "clientNonce", out string clientNonceB64))
+        {
+            await FailPairingAsync(ctx, "MALFORMED_FRAME", "pair.sas_init missing publicKeySpki or clientNonce.", ct);
+            return;
+        }
+
+        string deviceName = env.Payload.TryGetProperty("deviceName", out var nameEl)
+            ? nameEl.GetString() ?? ctx.DeviceName ?? "Android Device"
+            : ctx.DeviceName ?? "Android Device";
+
+        byte[] clientNonce;
+        byte[] pubKeySpki;
+        try
+        {
+            clientNonce = CryptoTranscripts.FromBase64Url(clientNonceB64);
+            pubKeySpki = CryptoTranscripts.FromBase64Url(spkiB64);
+        }
+        catch (FormatException)
+        {
+            await FailPairingAsync(ctx, "MALFORMED_FRAME", "Invalid Base64url in pair.sas_init.", ct);
+            return;
+        }
+
+        if (clientNonce.Length != 32)
+        {
+            await FailPairingAsync(ctx, "MALFORMED_FRAME", "clientNonce must be 32 bytes.", ct);
+            return;
+        }
+
+        byte[] hostNonce = RandomNumberGenerator.GetBytes(32);
+        string sasCode;
+
+        lock (_lock)
+        {
+            ExpirePairingWindowIfNeeded_Locked();
+            if (_rateLimiter.IsIpBlocked(ctx.RemoteIp))
+            {
+                goto RateLimited;
+            }
+            if (_pairingWindow is null)
+            {
+                RecordPairingFailure_Locked(ctx.RemoteIp);
+                goto PairingClosed;
+            }
+
+            sasCode = CryptoTranscripts.ComputeSasCode(
+                _hostIdentity.CertificateSha256,
+                _hostIdentity.HostId,
+                ctx.DeviceId ?? "",
+                pubKeySpki,
+                clientNonce,
+                hostNonce);
+
+            ctx.DeviceName = deviceName;
+            ctx.PendingPublicKeySpki = pubKeySpki;
+            ctx.PendingSasMode = true;
+            ctx.PendingSasCode = sasCode;
+            ctx.ClientSasConfirmed = false;
+            ctx.State = SessionState.PairingPending;
+        }
+
+        await SendEnvelopeAsync(ctx, "pair.sas_challenge", env.Id, new
+        {
+            hostId = _hostIdentity.HostId,
+            hostTlsCertSha256 = _hostIdentity.CertificateSha256Base64Url,
+            hostNonce = CryptoTranscripts.ToBase64Url(hostNonce)
+        }, ct);
+
+        PairingApprovalRequested?.Invoke(new PairingApprovalRequest(
+            ctx.SessionId, ctx.DeviceId ?? "unknown", deviceName, "SAS", sasCode, ctx.RemoteIp));
+        return;
+
+    RateLimited:
+        await SendErrorAsync(ctx.SessionId, "RATE_LIMITED", "Too many failed pairing attempts from this IP.", fatal: true, ct);
+        await CleanupSessionAsync(ctx.SessionId, "RATE_LIMITED", ct);
+        return;
+
+    PairingClosed:
+        await SendErrorAsync(ctx.SessionId, "PAIR_TOKEN_INVALID", "Pairing mode is not active on host.", fatal: true, ct);
+        await CleanupSessionAsync(ctx.SessionId, "PAIRING_CLOSED", ct);
+    }
+
+    private Task HandleSasConfirmAsync(SessionContext ctx, ControlEnvelope env, CancellationToken ct)
+    {
+        lock (_lock)
+        {
+            if (ctx.State == SessionState.PairingPending && ctx.PendingSasMode)
+            {
+                ctx.ClientSasConfirmed = true;
+            }
+        }
+        return Task.CompletedTask;
+    }
+
+    private async Task IssueAuthChallengeAsync(SessionContext ctx, CancellationToken ct)
+    {
+        byte[] nonce = RandomNumberGenerator.GetBytes(32);
+        lock (_lock)
+        {
+            ctx.ActiveChallengeNonce = nonce;
+            ctx.State = SessionState.AuthChallenge;
+        }
+        await SendEnvelopeAsync(ctx, "auth.challenge", null, new
+        {
+            nonce = CryptoTranscripts.ToBase64Url(nonce),
+            hostId = _hostIdentity.HostId
+        }, ct);
+    }
+
+    private async Task HandleAuthResponseAsync(SessionContext ctx, ControlEnvelope env, CancellationToken ct)
+    {
+        if (!TryGetRequiredString(env.Payload, "signature", out string sigB64))
+        {
+            await SendErrorAsync(ctx.SessionId, "AUTH_FAILED", "auth.response missing signature.", fatal: true, ct);
+            await CleanupSessionAsync(ctx.SessionId, "AUTH_FAILED", ct);
+            return;
+        }
+
+        byte[] signature;
+        try
+        {
+            signature = CryptoTranscripts.FromBase64Url(sigB64);
+        }
+        catch (FormatException)
+        {
+            await SendErrorAsync(ctx.SessionId, "AUTH_FAILED", "Invalid Base64url signature.", fatal: true, ct);
+            await CleanupSessionAsync(ctx.SessionId, "AUTH_FAILED", ct);
+            return;
+        }
+
+        byte[]? nonce;
+        string? deviceId;
+        lock (_lock)
+        {
+            nonce = ctx.ActiveChallengeNonce;
+            deviceId = ctx.DeviceId;
+            ctx.ActiveChallengeNonce = null;
+        }
+
+        if (nonce is null || deviceId is null)
+        {
+            await SendErrorAsync(ctx.SessionId, "AUTH_FAILED", "No active auth challenge.", fatal: true, ct);
+            await CleanupSessionAsync(ctx.SessionId, "AUTH_FAILED", ct);
+            return;
+        }
+
+        PairedDevice? device = _deviceStore.FindDevice(deviceId);
+        if (device is null)
+        {
+            await SendErrorAsync(ctx.SessionId, "AUTH_FAILED", "Unknown or revoked device.", fatal: true, ct);
+            await CleanupSessionAsync(ctx.SessionId, "AUTH_FAILED", ct);
+            return;
+        }
+
+        byte[] spki = CryptoTranscripts.FromBase64Url(device.PublicKeySpkiBase64Url);
+        byte[] transcript = CryptoTranscripts.BuildAuthTranscript(nonce, _hostIdentity.HostId, deviceId);
+        if (!_verifier.VerifyP1363(spki, transcript, signature))
+        {
+            await SendErrorAsync(ctx.SessionId, "AUTH_FAILED", "Invalid ECDSA P-256 signature.", fatal: true, ct);
+            await CleanupSessionAsync(ctx.SessionId, "AUTH_FAILED", ct);
+            return;
+        }
+
+        string? preemptedSessionId = null;
+        lock (_lock)
+        {
+            if (_activeAuthenticatedSessionId is not null && _activeAuthenticatedSessionId != ctx.SessionId)
+            {
+                bool allow = _allowPreemptCallback?.Invoke(deviceId) ?? false;
+                if (!allow)
+                {
+                    goto SessionBusy;
+                }
+                preemptedSessionId = _activeAuthenticatedSessionId;
+            }
+            _activeAuthenticatedSessionId = ctx.SessionId;
+            ctx.State = SessionState.Authenticated;
+            ctx.DeviceName = device.DeviceName;
+        }
+
+        if (preemptedSessionId is not null)
+        {
+            await SendErrorAsync(preemptedSessionId, "SESSION_BUSY", "Preempted by newly authenticated session.", fatal: true, ct);
+            await CleanupSessionAsync(preemptedSessionId, "PREEMPTED", ct);
+        }
+
+        await SendEnvelopeAsync(ctx, "auth.ok", env.Id, new
+        {
+            hostId = _hostIdentity.HostId,
+            deviceId = device.DeviceId
+        }, ct);
+        RaiseSnapshotChanged();
+        return;
+
+    SessionBusy:
+        await SendErrorAsync(ctx.SessionId, "SESSION_BUSY", "Another paired device currently owns the active control session.", fatal: true, ct);
+        await CleanupSessionAsync(ctx.SessionId, "SESSION_BUSY", ct);
+    }
+
+    private async Task HandlePingAsync(SessionContext ctx, ControlEnvelope env, CancellationToken ct)
+    {
+        if (env.Payload.TryGetProperty("lastRttMs", out var rttEl) && rttEl.TryGetInt64(out long rtt))
+        {
+            lock (_lock)
+            {
+                ctx.LastRttMs = rtt;
+            }
+            RaiseSnapshotChanged();
+        }
+
+        await SendEnvelopeAsync(ctx, "session.pong", env.Id, new
+        {
+            echoTs = env.TimestampMs
+        }, ct);
+    }
+
+    private async Task FailPairingAsync(SessionContext ctx, string code, string message, CancellationToken ct)
+    {
+        lock (_lock)
+        {
+            RecordPairingFailure_Locked(ctx.RemoteIp);
+        }
+        await SendErrorAsync(ctx.SessionId, code, message, fatal: true, ct);
+        await CleanupSessionAsync(ctx.SessionId, code, ct);
+    }
+
+    private void RecordPairingFailure_Locked(string remoteIp)
+    {
+        _rateLimiter.RecordFailure(remoteIp);
+        if (_pairingWindow is null) return;
+
+        int failures = _pairingWindow.FailuresInWindow + 1;
+        if (failures >= PairingRateLimiter.MaxFailuresPerPairingWindow)
+        {
+            _pairingWindow = null;
+        }
+        else
+        {
+            _pairingWindow = _pairingWindow with { FailuresInWindow = failures };
+        }
+    }
+
+    private void ExpirePairingWindowIfNeeded_Locked()
+    {
+        if (_pairingWindow is not null && _clock.UtcNow >= _pairingWindow.ExpiresAtUtc)
+        {
+            _pairingWindow = null;
+        }
+    }
+
+    private Task SendErrorAsync(string sessionId, string code, string message, bool fatal, CancellationToken ct)
+    {
+        SessionContext? ctx;
+        lock (_lock)
+        {
+            if (!_sessions.TryGetValue(sessionId, out ctx))
+            {
+                return Task.CompletedTask;
+            }
+        }
+        return SendEnvelopeAsync(ctx, "error", null, new { code, message, fatal }, ct);
+    }
+
+    private async Task SendEnvelopeAsync(SessionContext ctx, string type, string? id, object payloadObj, CancellationToken ct)
+    {
+        uint seq;
+        lock (_lock)
+        {
+            seq = ++ctx.LastOutboundControlSeq;
+        }
+        var payloadElement = JsonSerializer.SerializeToElement(payloadObj);
+        var env = new ControlEnvelope(
+            Version: ProtocolConstants.MajorVersion,
+            Type: type,
+            Id: id,
+            Sequence: seq,
+            TimestampMs: _clock.UtcNow.ToUnixTimeMilliseconds(),
+            Payload: payloadElement
+        );
+        await ctx.Sender.SendTextAsync(ControlEnvelopeCodec.Encode(env), ct);
+    }
+
+    private static bool TryGetRequiredString(JsonElement obj, string propName, out string value)
+    {
+        if (obj.TryGetProperty(propName, out var el) && el.ValueKind == JsonValueKind.String)
+        {
+            value = el.GetString() ?? "";
+            return value.Length > 0;
+        }
+        value = "";
+        return false;
+    }
+
+    private void RaiseSnapshotChanged() => SnapshotChanged?.Invoke(GetSnapshot());
+
+    private sealed class SessionContext(string sessionId, string remoteIp, IConnectionSender sender, DateTimeOffset now)
+    {
+        public string SessionId { get; } = sessionId;
+        public string RemoteIp { get; } = remoteIp;
+        public IConnectionSender Sender { get; } = sender;
+        public SessionState State { get; set; } = SessionState.Connecting;
+        public DateTimeOffset LastSeenUtc { get; set; } = now;
+        public uint LastInboundControlSeq { get; set; }
+        public uint LastOutboundControlSeq { get; set; }
+        public string? DeviceId { get; set; }
+        public string? DeviceName { get; set; }
+        public byte[]? ActiveChallengeNonce { get; set; }
+        public byte[]? PendingPublicKeySpki { get; set; }
+        public bool PendingSasMode { get; set; }
+        public string? PendingSasCode { get; set; }
+        public bool ClientSasConfirmed { get; set; }
+        public long? LastRttMs { get; set; }
+    }
+}
