@@ -8,7 +8,7 @@
     <ScrollViewer VerticalScrollBarVisibility="Auto">
         <StackPanel Margin="20">
             <TextBlock Text="MovoDesk Desktop Host" FontSize="22" FontWeight="SemiBold" />
-            <TextBlock Text="v1.0 Wi-Fi Release — wss:// WebSocket, Pairing &amp; Win32 SendInput (BLE deferred / pending hardware spike)"
+            <TextBlock Text="v1.x — Wi-Fi wss:// (Primary), BLE GATT + AEAD (Secondary), SendInput &amp; Capture"
                        FontSize="12" Foreground="#555555" Margin="0,2,0,14" />
 
             <!-- Server Card -->
@@ -21,8 +21,10 @@
                     <TextBlock x:Name="UipiStatusText" Text="Privilege Mode: Checking..." FontSize="12" Foreground="#555555" Margin="0,0,0,8" />
                     <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
                         <Button x:Name="ToggleServerButton" Content="Start Server" Width="120" Height="30" Click="OnToggleServerClick" />
+                        <Button x:Name="ToggleBleButton" Content="Start BLE" Width="100" Height="30" Margin="8,0,0,0" Click="OnToggleBleClick" />
                         <TextBlock x:Name="SessionStatusText" Text="Active Session: None" VerticalAlignment="Center" Margin="16,0,0,0" />
                     </StackPanel>
+                    <TextBlock x:Name="BleStatusText" Text="BLE Secondary Transport: Stopped" FontSize="11" Foreground="#555555" Margin="0,0,0,6" />
                     <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
                         <CheckBox x:Name="AutostartCheckBox" Content="Start MovoDesk with Windows (current user)" Click="OnAutostartToggled" Margin="0,0,20,0" />
                         <CheckBox x:Name="MinimizeToTrayCheckBox" Content="Minimize to system tray on close" IsChecked="True" />

@@ -14,6 +14,7 @@ public partial class MainWindow : Window
     private readonly SessionManager _sessionManager;
     private readonly MovoDeskWebSocketServer _wsServer;
     private readonly MdnsServiceAdvertiser _mdns;
+    private readonly BleGattServer _bleServer;
     private readonly WindowsScreenCaptureService _captureService;
     private readonly TrayIconController _tray;
     private RecordingIndicatorWindow? _recordingIndicator;
@@ -35,6 +36,8 @@ public partial class MainWindow : Window
             captureService: _captureService);
         _wsServer = new MovoDeskWebSocketServer(_hostIdentity, _sessionManager);
         _mdns = new MdnsServiceAdvertiser();
+        _bleServer = new BleGattServer(_hostIdentity, _deviceStore, _sessionManager);
+        _bleServer.StatusChanged += s => Dispatcher.Invoke(() => BleStatusText.Text = $"BLE Secondary Transport: {s}");
         _tray = new TrayIconController(
             onShow: () => Dispatcher.Invoke(() =>
             {
@@ -100,6 +103,28 @@ public partial class MainWindow : Window
         finally
         {
             ToggleServerButton.IsEnabled = true;
+        }
+    }
+
+    private async void OnToggleBleClick(object sender, RoutedEventArgs e)
+    {
+        ToggleBleButton.IsEnabled = false;
+        try
+        {
+            if (!_bleServer.IsRunning)
+            {
+                await _bleServer.StartAsync();
+                ToggleBleButton.Content = _bleServer.IsRunning ? "Stop BLE" : "Start BLE";
+            }
+            else
+            {
+                _bleServer.Stop();
+                ToggleBleButton.Content = "Start BLE";
+            }
+        }
+        finally
+        {
+            ToggleBleButton.IsEnabled = true;
         }
     }
 
@@ -255,6 +280,7 @@ public partial class MainWindow : Window
     private async void OnWindowClosed(object? sender, EventArgs e)
     {
         _recordingIndicator?.Close();
+        _bleServer.Dispose();
         _captureService.Dispose();
         _tray.Dispose();
         _mdns.Dispose();

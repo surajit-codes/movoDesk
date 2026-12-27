@@ -1,8 +1,12 @@
 package com.movodesk.app
 
+import android.Manifest
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -36,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.movodesk.data.transport.BleGattClient
 import com.movodesk.data.transport.MdnsDiscoveryClient
 import com.movodesk.data.transport.MovoDeskSessionClient
 import com.movodesk.domain.PairedHost
@@ -51,12 +56,18 @@ class MainActivity : ComponentActivity() {
         val identity = AndroidKeystoreIdentity(this)
         val hostStore = PairedHostStore(this)
         val mdns = MdnsDiscoveryClient(this)
+        val bleClient = BleGattClient(
+            context = this,
+            deviceId = identity.deviceId,
+            signTranscriptP1363 = { transcript -> identity.signTranscriptP1363(transcript) }
+        )
         val prefs = getSharedPreferences("movodesk_ui_prefs", MODE_PRIVATE)
 
         setContent {
             var pairedHosts by remember { mutableStateOf(hostStore.listHosts()) }
             var showOnboarding by remember { mutableStateOf(!prefs.getBoolean("onboarding_done", false)) }
             var darkTheme by remember { mutableStateOf(prefs.getBoolean("dark_theme", false)) }
+            var useBleTransport by remember { mutableStateOf(false) }
             val sessionClient = remember {
                 MovoDeskSessionClient(
                     deviceId = identity.deviceId,
@@ -71,10 +82,21 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
+            val blePermLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestMultiplePermissions()
+            ) { perms ->
+                if (perms.values.all { it }) {
+                    useBleTransport = true
+                    sessionClient.disconnect()
+                    bleClient.scanAndConnect()
+                }
+            }
+
             DisposableEffect(Unit) {
                 mdns.start()
                 onDispose {
                     mdns.stop()
+                    bleClient.disconnect()
                     sessionClient.disconnect()
                 }
             }
@@ -85,6 +107,26 @@ class MainActivity : ComponentActivity() {
                         deviceName = identity.deviceName,
                         deviceId = identity.deviceId,
                         sessionClient = sessionClient,
+                        bleClient = bleClient,
+                        useBleTransport = useBleTransport,
+                        onSelectBleTransport = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                blePermLauncher.launch(
+                                    arrayOf(
+                                        Manifest.permission.BLUETOOTH_SCAN,
+                                        Manifest.permission.BLUETOOTH_CONNECT
+                                    )
+                                )
+                            } else {
+                                useBleTransport = true
+                                sessionClient.disconnect()
+                                bleClient.scanAndConnect()
+                            }
+                        },
+                        onSelectWifiTransport = {
+                            useBleTransport = false
+                            bleClient.disconnect()
+                        },
                         mdns = mdns,
                         pairedHosts = pairedHosts,
                         darkTheme = darkTheme,
@@ -113,6 +155,10 @@ private fun MovoDeskAppShell(
     deviceName: String,
     deviceId: String,
     sessionClient: MovoDeskSessionClient,
+    bleClient: BleGattClient,
+    useBleTransport: Boolean,
+    onSelectBleTransport: () -> Unit,
+    onSelectWifiTransport: () -> Unit,
     mdns: MdnsDiscoveryClient,
     pairedHosts: List<PairedHost>,
     darkTheme: Boolean,
@@ -122,6 +168,7 @@ private fun MovoDeskAppShell(
     onRemoveHost: (String) -> Unit
 ) {
     val snapshot by sessionClient.snapshot.collectAsState()
+    val bleStatus by bleClient.status.collectAsState()
     val tabs = listOf("Connect", "Trackpad", "Air", "Keys", "Remote")
     var selectedTab by remember { mutableIntStateOf(0) }
 
@@ -142,16 +189,22 @@ private fun MovoDeskAppShell(
         ) {
             Column {
                 Text(
-                    text = "MovoDesk • ${snapshot.state}",
+                    text = if (useBleTransport) "MovoDesk • BLE" else "MovoDesk • ${snapshot.state}",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "${snapshot.transportLabel} • RTT: ${snapshot.lastRttMs?.let { "$it ms" } ?: "—"}",
+                    text = if (useBleTransport)
+                        bleStatus
+                    else
+                        "${snapshot.transportLabel} • RTT: ${snapshot.lastRttMs?.let { "$it ms" } ?: "—"}",
                     style = MaterialTheme.typography.labelSmall
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = if (useBleTransport) onSelectWifiTransport else onSelectBleTransport) {
+                    Text(if (useBleTransport) "Wi-Fi" else "BLE")
+                }
                 TextButton(onClick = onToggleTheme) {
                     Text(if (darkTheme) "Light" else "Dark")
                 }
