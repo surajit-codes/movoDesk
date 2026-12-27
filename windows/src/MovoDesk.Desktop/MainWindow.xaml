@@ -1,14 +1,14 @@
 <Window x:Class="MovoDesk.Desktop.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="MovoDesk Desktop Host — Milestone 2 (Wi-Fi WSS &amp; Pairing)"
+        Title="MovoDesk Desktop Host — Milestone 3 (Windows Input Engine)"
         Height="620"
         Width="760"
         WindowStartupLocation="CenterScreen">
     <ScrollViewer VerticalScrollBarVisibility="Auto">
         <StackPanel Margin="20">
             <TextBlock Text="MovoDesk Desktop Host" FontSize="22" FontWeight="SemiBold" />
-            <TextBlock Text="Milestone 2 — Wi-Fi WebSocket (wss://) &amp; Secure Pairing (No SendInput yet)"
+            <TextBlock Text="Milestone 3 — Wi-Fi WebSocket (wss://), Pairing &amp; Win32 SendInput Engine"
                        FontSize="12" Foreground="#555555" Margin="0,2,0,14" />
 
             <!-- Server Card -->

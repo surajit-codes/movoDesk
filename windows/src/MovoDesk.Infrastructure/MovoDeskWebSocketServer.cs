@@ -123,7 +123,18 @@ public sealed class MovoDeskWebSocketServer : IAsyncDisposable
 
             if (result.MessageType == WebSocketMessageType.Binary)
             {
-                // Input binary frames are not enabled in Milestone 2.
+                if (messageStream.Length + result.Count > 64)
+                {
+                    await _sessionManager.CleanupSessionAsync(sessionId, "BINARY_FRAME_TOO_LARGE", CancellationToken.None);
+                    break;
+                }
+                messageStream.Write(buffer, 0, result.Count);
+                if (result.EndOfMessage)
+                {
+                    byte[] frameBytes = messageStream.ToArray();
+                    messageStream.SetLength(0);
+                    await _sessionManager.HandleBinaryFrameAsync(sessionId, frameBytes, ct);
+                }
                 continue;
             }
 

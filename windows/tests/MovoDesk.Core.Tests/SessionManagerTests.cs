@@ -32,6 +32,13 @@ public sealed class SessionManagerTests
     private sealed class FakeInputInjector : IInputInjector
     {
         public int ReleaseCount { get; private set; }
+        public InputResult MovePointerRelative(int dx, int dy) => InputResult.Ok;
+        public InputResult MouseButton(MouseButtonCode button, MouseButtonAction action) => InputResult.Ok;
+        public InputResult Scroll(int scrollX, int scrollY) => InputResult.Ok;
+        public InputResult TypeUnicodeText(string text) => InputResult.Ok;
+        public InputResult KeyEvent(CanonicalKey key, KeyAction action, ModifierMask modifiers = ModifierMask.None) => InputResult.Ok;
+        public InputResult Media(MediaAction action) => InputResult.Ok;
+        public InputResult System(SystemAction action) => InputResult.Ok;
         public void ReleaseAllActiveInputs() => ReleaseCount++;
     }
 

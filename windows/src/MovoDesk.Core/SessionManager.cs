@@ -19,7 +19,7 @@ public sealed class SessionManager
     private readonly IHostIdentityProvider _hostIdentity;
     private readonly ITrustedDeviceStore _deviceStore;
     private readonly IEcdsaVerifier _verifier;
-    private readonly IInputInjector _inputInjector;
+    private readonly InputStateTracker _inputTracker;
     private readonly IClock _clock;
     private readonly PairingRateLimiter _rateLimiter;
     private readonly Func<string, bool>? _allowPreemptCallback;
@@ -42,11 +42,13 @@ public sealed class SessionManager
         _hostIdentity = hostIdentity;
         _deviceStore = deviceStore;
         _verifier = verifier;
-        _inputInjector = inputInjector;
+        _inputTracker = new InputStateTracker(inputInjector);
         _clock = clock ?? SystemClock.Instance;
         _rateLimiter = new PairingRateLimiter(_clock);
         _allowPreemptCallback = allowPreemptCallback;
     }
+
+    public InputStateTracker InputTracker => _inputTracker;
 
     public SessionSnapshot GetSnapshot()
     {
@@ -172,6 +174,21 @@ public sealed class SessionManager
             case "session.bye":
                 await CleanupSessionAsync(sessionId, "CLIENT_BYE", ct);
                 break;
+            case "input.button":
+                await HandleAuthenticatedControlInputAsync(ctx, () => DispatchJsonButton(ctx, env.Payload), ct);
+                break;
+            case "input.text":
+                await HandleAuthenticatedControlInputAsync(ctx, () => DispatchJsonText(ctx, env.Payload), ct);
+                break;
+            case "input.key":
+                await HandleAuthenticatedControlInputAsync(ctx, () => DispatchJsonKey(ctx, env.Payload), ct);
+                break;
+            case "media.action":
+                await HandleAuthenticatedControlInputAsync(ctx, () => DispatchMediaAction(ctx, env.Payload), ct);
+                break;
+            case "system.action":
+                await HandleAuthenticatedControlInputAsync(ctx, () => DispatchSystemAction(ctx, env.Payload), ct);
+                break;
             default:
                 if (ctx.State != SessionState.Authenticated)
                 {
@@ -180,9 +197,76 @@ public sealed class SessionManager
                 }
                 else
                 {
-                    await SendErrorAsync(sessionId, "CAPABILITY_UNSUPPORTED", $"Message '{env.Type}' is not enabled in Milestone 2.", fatal: false, ct);
+                    await SendErrorAsync(sessionId, "CAPABILITY_UNSUPPORTED", $"Message '{env.Type}' is not supported.", fatal: false, ct);
                 }
                 break;
+        }
+    }
+
+    public async Task HandleBinaryFrameAsync(string sessionId, ReadOnlyMemory<byte> frameBytes, CancellationToken ct)
+    {
+        SessionContext? ctx;
+        lock (_lock)
+        {
+            if (!_sessions.TryGetValue(sessionId, out ctx))
+            {
+                return;
+            }
+        }
+
+        if (ctx.State != SessionState.Authenticated)
+        {
+            await SendErrorAsync(sessionId, "UNAUTHENTICATED", "Binary input frames require an authenticated session.", fatal: true, ct);
+            await CleanupSessionAsync(sessionId, "UNAUTHENTICATED", ct);
+            return;
+        }
+
+        BinaryFrame frame;
+        try
+        {
+            frame = BinaryFrameCodec.Decode(frameBytes.Span);
+        }
+        catch (FormatException ex)
+        {
+            bool fatal;
+            lock (_lock)
+            {
+                var now = _clock.UtcNow;
+                ctx.MalformedBinaryTimestamps.RemoveAll(t => now - t > TimeSpan.FromSeconds(5));
+                ctx.MalformedBinaryTimestamps.Add(now);
+                fatal = ctx.MalformedBinaryTimestamps.Count >= 10;
+            }
+            await SendErrorAsync(sessionId, "MALFORMED_FRAME", ex.Message, fatal, ct);
+            if (fatal)
+            {
+                await CleanupSessionAsync(sessionId, "MALFORMED_FLOOD", ct);
+            }
+            return;
+        }
+
+        ReplayCheckResult replayResult;
+        lock (_lock)
+        {
+            replayResult = ctx.BinaryReplayWindow.CheckAndRecord(frame.Sequence);
+            ctx.LastSeenUtc = _clock.UtcNow;
+        }
+
+        if (replayResult != ReplayCheckResult.Accept)
+        {
+            return; // Silently drop duplicate/stale frames per PROTOCOL.md §4.4
+        }
+
+        InputResult result = frame switch
+        {
+            PointerDeltaFrame p => _inputTracker.MovePointerRelative(sessionId, p.Dx, p.Dy),
+            ScrollDeltaFrame s => _inputTracker.Scroll(sessionId, s.ScrollX, s.ScrollY),
+            ButtonEventFrame b => _inputTracker.MouseButton(sessionId, b.Button, b.Action),
+            _ => InputResult.Failed("CAPABILITY_UNSUPPORTED", "Unsupported binary frame.")
+        };
+
+        if (!result.Succeeded && result.ErrorCode is not null)
+        {
+            await SendErrorAsync(sessionId, result.ErrorCode, result.Message ?? result.ErrorCode, fatal: false, ct);
         }
     }
 
@@ -277,7 +361,7 @@ public sealed class SessionManager
 
         if (wasActive)
         {
-            _inputInjector.ReleaseAllActiveInputs();
+            _inputTracker.ReleaseAll(sessionId);
         }
 
         try
@@ -677,6 +761,76 @@ public sealed class SessionManager
         await ctx.Sender.SendTextAsync(ControlEnvelopeCodec.Encode(env), ct);
     }
 
+    private async Task HandleAuthenticatedControlInputAsync(SessionContext ctx, Func<InputResult> dispatch, CancellationToken ct)
+    {
+        if (ctx.State != SessionState.Authenticated)
+        {
+            await SendErrorAsync(ctx.SessionId, "UNAUTHENTICATED", "Input commands require an authenticated session.", fatal: true, ct);
+            await CleanupSessionAsync(ctx.SessionId, "UNAUTHENTICATED", ct);
+            return;
+        }
+
+        InputResult result = dispatch();
+        if (!result.Succeeded && result.ErrorCode is not null)
+        {
+            await SendErrorAsync(ctx.SessionId, result.ErrorCode, result.Message ?? result.ErrorCode, fatal: false, ct);
+        }
+    }
+
+    private InputResult DispatchJsonButton(SessionContext ctx, JsonElement payload)
+    {
+        string btnStr = payload.TryGetProperty("button", out var b) ? b.GetString() ?? "" : "";
+        string actStr = payload.TryGetProperty("action", out var a) ? a.GetString() ?? "" : "";
+        if (!Enum.TryParse<MouseButtonCode>(btnStr, ignoreCase: true, out var btn) ||
+            !Enum.TryParse<MouseButtonAction>(actStr, ignoreCase: true, out var act))
+        {
+            return InputResult.Failed("MALFORMED_FRAME", "Invalid input.button payload.");
+        }
+        return _inputTracker.MouseButton(ctx.SessionId, btn, act);
+    }
+
+    private InputResult DispatchJsonText(SessionContext ctx, JsonElement payload)
+    {
+        if (!TryGetRequiredString(payload, "text", out string text))
+        {
+            return InputResult.Failed("MALFORMED_FRAME", "input.text requires non-empty text.");
+        }
+        return _inputTracker.TypeUnicodeText(ctx.SessionId, text);
+    }
+
+    private InputResult DispatchJsonKey(SessionContext ctx, JsonElement payload)
+    {
+        string keyStr = payload.TryGetProperty("key", out var k) ? k.GetString() ?? "" : "";
+        string actStr = payload.TryGetProperty("action", out var a) ? a.GetString() ?? "press" : "press";
+        int modInt = payload.TryGetProperty("modifiers", out var m) && m.TryGetInt32(out int mv) ? mv : 0;
+        if (!Enum.TryParse<CanonicalKey>(keyStr, ignoreCase: true, out var key) ||
+            !Enum.TryParse<KeyAction>(actStr, ignoreCase: true, out var action))
+        {
+            return InputResult.Failed("MALFORMED_FRAME", "Invalid input.key payload.");
+        }
+        return _inputTracker.KeyEvent(ctx.SessionId, key, action, (ModifierMask)modInt);
+    }
+
+    private InputResult DispatchMediaAction(SessionContext ctx, JsonElement payload)
+    {
+        string actStr = (payload.TryGetProperty("action", out var a) ? a.GetString() ?? "" : "").Replace("_", "");
+        if (!Enum.TryParse<MediaAction>(actStr, ignoreCase: true, out var action))
+        {
+            return InputResult.Failed("MALFORMED_FRAME", "Invalid media.action payload.");
+        }
+        return _inputTracker.Media(ctx.SessionId, action);
+    }
+
+    private InputResult DispatchSystemAction(SessionContext ctx, JsonElement payload)
+    {
+        string actStr = (payload.TryGetProperty("action", out var a) ? a.GetString() ?? "" : "").Replace("_", "");
+        if (!Enum.TryParse<SystemAction>(actStr, ignoreCase: true, out var action))
+        {
+            return InputResult.Failed("CAPABILITY_UNSUPPORTED", "Unsupported system.action.");
+        }
+        return _inputTracker.System(ctx.SessionId, action);
+    }
+
     private static bool TryGetRequiredString(JsonElement obj, string propName, out string value)
     {
         if (obj.TryGetProperty(propName, out var el) && el.ValueKind == JsonValueKind.String)
@@ -707,5 +861,7 @@ public sealed class SessionManager
         public string? PendingSasCode { get; set; }
         public bool ClientSasConfirmed { get; set; }
         public long? LastRttMs { get; set; }
+        public ReplayWindow BinaryReplayWindow { get; } = new();
+        public List<DateTimeOffset> MalformedBinaryTimestamps { get; } = [];
     }
 }

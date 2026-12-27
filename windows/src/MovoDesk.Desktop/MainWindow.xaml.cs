@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using MovoDesk.Core;
 using MovoDesk.Infrastructure;
+using MovoDesk.Platform.Windows;
 
 namespace MovoDesk.Desktop;
 
@@ -24,7 +25,7 @@ public partial class MainWindow : Window
             _hostIdentity,
             _deviceStore,
             EcdsaP256Verifier.Instance,
-            new LoggingOnlyInputInjector());
+            new WindowsInputInjector());
         _wsServer = new MovoDeskWebSocketServer(_hostIdentity, _sessionManager);
         _mdns = new MdnsServiceAdvertiser();
 
@@ -167,16 +168,5 @@ public partial class MainWindow : Window
         _mdns.Dispose();
         await _wsServer.DisposeAsync();
         _hostIdentity.Dispose();
-    }
-
-    /// <summary>
-    /// Honest Milestone 2 placeholder: logs release events without pretending to inject Windows input.
-    /// </summary>
-    private sealed class LoggingOnlyInputInjector : IInputInjector
-    {
-        public void ReleaseAllActiveInputs()
-        {
-            // Real Win32 SendInput implementation is scheduled for Milestone 3.
-        }
     }
 }
