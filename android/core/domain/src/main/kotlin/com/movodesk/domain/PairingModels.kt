@@ -56,7 +56,9 @@ data class ConnectionSnapshot(
     val lastRttMs: Long? = null,
     val pendingSasCode: String? = null,
     val warningCode: String? = null,
-    val statusMessage: String = "Disconnected"
+    val statusMessage: String = "Disconnected",
+    val isRecording: Boolean = false,
+    val captureStatus: String? = null
 )
 
 object ReconnectBackoff {

@@ -160,6 +160,21 @@ class MovoDeskSessionClient(
         sendControl("system.action", buildJsonObject { put("action", action) })
     }
 
+    fun requestScreenshot() {
+        if (_snapshot.value.state != SessionState.AUTHENTICATED) return
+        sendControl("capture.screenshot", buildJsonObject { })
+    }
+
+    fun startScreenRecording() {
+        if (_snapshot.value.state != SessionState.AUTHENTICATED) return
+        sendControl("capture.record_start", buildJsonObject { })
+    }
+
+    fun stopScreenRecording() {
+        if (_snapshot.value.state != SessionState.AUTHENTICATED) return
+        sendControl("capture.record_stop", buildJsonObject { })
+    }
+
     fun clearWarning() {
         _snapshot.value = _snapshot.value.copy(warningCode = null)
     }
@@ -365,6 +380,22 @@ class MovoDeskSessionClient(
                 val echoTs = env.payload["echoTs"]?.jsonPrimitive?.long ?: return
                 val rtt = (System.currentTimeMillis() - echoTs).coerceAtLeast(0L)
                 _snapshot.value = _snapshot.value.copy(lastRttMs = rtt)
+            }
+
+            "capture.screenshot_ack" -> {
+                val fileName = env.payload["fileName"]?.jsonPrimitive?.content ?: "screenshot.png"
+                _snapshot.value = _snapshot.value.copy(
+                    captureStatus = "Saved on PC: $fileName"
+                )
+            }
+
+            "capture.record_state" -> {
+                val rec = env.payload["recording"]?.jsonPrimitive?.content?.toBoolean() ?: false
+                val frames = env.payload["frameCount"]?.jsonPrimitive?.content ?: "0"
+                _snapshot.value = _snapshot.value.copy(
+                    isRecording = rec,
+                    captureStatus = if (rec) "Recording on PC (visible REC indicator active)" else "Recording stopped ($frames frames saved on PC)"
+                )
             }
 
             "error" -> {

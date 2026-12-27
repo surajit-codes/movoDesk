@@ -14,7 +14,9 @@ public partial class MainWindow : Window
     private readonly SessionManager _sessionManager;
     private readonly MovoDeskWebSocketServer _wsServer;
     private readonly MdnsServiceAdvertiser _mdns;
+    private readonly WindowsScreenCaptureService _captureService;
     private readonly TrayIconController _tray;
+    private RecordingIndicatorWindow? _recordingIndicator;
     private string? _pendingSessionId;
     private bool _isExplicitExit;
 
@@ -24,11 +26,13 @@ public partial class MainWindow : Window
 
         _hostIdentity = new DpapiHostIdentityProvider();
         _deviceStore = new DpapiTrustedDeviceStore();
+        _captureService = new WindowsScreenCaptureService();
         _sessionManager = new SessionManager(
             _hostIdentity,
             _deviceStore,
             EcdsaP256Verifier.Instance,
-            new WindowsInputInjector());
+            new WindowsInputInjector(),
+            captureService: _captureService);
         _wsServer = new MovoDeskWebSocketServer(_hostIdentity, _sessionManager);
         _mdns = new MdnsServiceAdvertiser();
         _tray = new TrayIconController(
@@ -171,13 +175,39 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnConsentToggled(object sender, RoutedEventArgs e)
+    {
+        _sessionManager.CaptureConsent.AllowScreenshotCapture = AllowScreenshotCheckBox.IsChecked == true;
+        _sessionManager.CaptureConsent.AllowScreenRecording = AllowRecordingCheckBox.IsChecked == true;
+        if (!_sessionManager.CaptureConsent.AllowScreenRecording && _captureService.IsRecording)
+        {
+            _captureService.StopRecording();
+            UpdateRecordingIndicator(false);
+        }
+    }
+
+    private void UpdateRecordingIndicator(bool recording)
+    {
+        if (recording)
+        {
+            _recordingIndicator ??= new RecordingIndicatorWindow();
+            _recordingIndicator.Show();
+        }
+        else
+        {
+            _recordingIndicator?.Hide();
+        }
+    }
+
     private void OnSnapshotChanged(SessionSnapshot snapshot)
     {
         Dispatcher.Invoke(() =>
         {
+            UpdateRecordingIndicator(snapshot.IsRecording);
             string rtt = snapshot.LastRttMs is long ms ? $" | RTT: {ms} ms" : "";
+            string rec = snapshot.IsRecording ? " | REC" : "";
             SessionStatusText.Text = snapshot.ActiveDeviceName is not null
-                ? $"Active Session: {snapshot.ActiveDeviceName} ({snapshot.State}){rtt}"
+                ? $"Active Session: {snapshot.ActiveDeviceName} ({snapshot.State}){rtt}{rec}"
                 : "Active Session: None";
 
             PairingWindowText.Text = snapshot.PairingActive && snapshot.PairingExpiresAtUtc is not null
@@ -224,6 +254,8 @@ public partial class MainWindow : Window
 
     private async void OnWindowClosed(object? sender, EventArgs e)
     {
+        _recordingIndicator?.Close();
+        _captureService.Dispose();
         _tray.Dispose();
         _mdns.Dispose();
         await _wsServer.DisposeAsync();

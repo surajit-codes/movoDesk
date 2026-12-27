@@ -20,6 +20,8 @@ public sealed class SessionManager
     private readonly ITrustedDeviceStore _deviceStore;
     private readonly IEcdsaVerifier _verifier;
     private readonly InputStateTracker _inputTracker;
+    private readonly IScreenCaptureService? _captureService;
+    private readonly CaptureConsentPolicy _captureConsent;
     private readonly IClock _clock;
     private readonly PairingRateLimiter _rateLimiter;
     private readonly Func<string, bool>? _allowPreemptCallback;
@@ -37,16 +39,22 @@ public sealed class SessionManager
         IEcdsaVerifier verifier,
         IInputInjector inputInjector,
         IClock? clock = null,
-        Func<string, bool>? allowPreemptCallback = null)
+        Func<string, bool>? allowPreemptCallback = null,
+        IScreenCaptureService? captureService = null,
+        CaptureConsentPolicy? captureConsent = null)
     {
         _hostIdentity = hostIdentity;
         _deviceStore = deviceStore;
         _verifier = verifier;
         _inputTracker = new InputStateTracker(inputInjector);
+        _captureService = captureService;
+        _captureConsent = captureConsent ?? new CaptureConsentPolicy();
         _clock = clock ?? SystemClock.Instance;
         _rateLimiter = new PairingRateLimiter(_clock);
         _allowPreemptCallback = allowPreemptCallback;
     }
+
+    public CaptureConsentPolicy CaptureConsent => _captureConsent;
 
     public InputStateTracker InputTracker => _inputTracker;
 
@@ -68,7 +76,9 @@ public sealed class SessionManager
                 LastRttMs: active?.LastRttMs,
                 PairingActive: _pairingWindow is not null,
                 PairingExpiresAtUtc: _pairingWindow?.ExpiresAtUtc,
-                PairingTokenBase64Url: _pairingWindow is { TokenConsumed: false } ? _pairingWindow.TokenBase64Url : null
+                PairingTokenBase64Url: _pairingWindow is { TokenConsumed: false } ? _pairingWindow.TokenBase64Url : null,
+                IsRecording: _captureService?.IsRecording ?? false,
+                ActiveRecordingPath: _captureService?.ActiveRecordingPath
             );
         }
     }
@@ -188,6 +198,15 @@ public sealed class SessionManager
                 break;
             case "system.action":
                 await HandleAuthenticatedControlInputAsync(ctx, () => DispatchSystemAction(ctx, env.Payload), ct);
+                break;
+            case "capture.screenshot":
+                await HandleScreenshotAsync(ctx, env, ct);
+                break;
+            case "capture.record_start":
+                await HandleRecordStartAsync(ctx, env, ct);
+                break;
+            case "capture.record_stop":
+                await HandleRecordStopAsync(ctx, env, ct);
                 break;
             default:
                 if (ctx.State != SessionState.Authenticated)
@@ -362,6 +381,10 @@ public sealed class SessionManager
         if (wasActive)
         {
             _inputTracker.ReleaseAll(sessionId);
+            if (_captureService is { IsRecording: true })
+            {
+                _captureService.StopRecording();
+            }
         }
 
         try
@@ -401,6 +424,16 @@ public sealed class SessionManager
             ctx.State = SessionState.HelloExchanged;
         }
 
+        var caps = new List<string> { "trackpad", "keyboard_unicode", "keyboard_keys", "media_controls", "binary_fast_path" };
+        if (_captureService is not null && _captureConsent.AllowScreenshotCapture)
+        {
+            caps.Add("screenshot_capture");
+        }
+        if (_captureService is not null && _captureConsent.AllowScreenRecording)
+        {
+            caps.Add("screen_recording");
+        }
+
         await SendEnvelopeAsync(ctx, "session.hello_ack", env.Id, new
         {
             hostId = _hostIdentity.HostId,
@@ -408,7 +441,7 @@ public sealed class SessionManager
             minor = ProtocolConstants.MinorVersion,
             maxJsonFrameBytes = ProtocolConstants.MaxJsonFrameBytes,
             pointerScale = ProtocolConstants.DefaultPointerScale,
-            capabilities = new[] { "trackpad", "keyboard_unicode", "keyboard_keys", "media_controls", "binary_fast_path" }
+            capabilities = caps
         }, ct);
 
         if (_deviceStore.FindDevice(deviceId) is not null)
@@ -829,6 +862,90 @@ public sealed class SessionManager
             return InputResult.Failed("CAPABILITY_UNSUPPORTED", "Unsupported system.action.");
         }
         return _inputTracker.System(ctx.SessionId, action);
+    }
+
+    private async Task HandleScreenshotAsync(SessionContext ctx, ControlEnvelope env, CancellationToken ct)
+    {
+        if (ctx.State != SessionState.Authenticated)
+        {
+            await SendErrorAsync(ctx.SessionId, "UNAUTHENTICATED", "Screenshot capture requires authentication.", fatal: true, ct);
+            await CleanupSessionAsync(ctx.SessionId, "UNAUTHENTICATED", ct);
+            return;
+        }
+        if (_captureService is null || !_captureConsent.AllowScreenshotCapture)
+        {
+            await SendErrorAsync(ctx.SessionId, "CAPABILITY_UNSUPPORTED", "Screenshot capture is disabled on the Windows host (enable consent first).", fatal: false, ct);
+            return;
+        }
+
+        var result = _captureService.CaptureScreenshot();
+        if (!result.Succeeded)
+        {
+            await SendErrorAsync(ctx.SessionId, result.ErrorCode ?? "CAPTURE_FAILED", result.Message ?? "Screenshot failed.", fatal: false, ct);
+            return;
+        }
+
+        await SendEnvelopeAsync(ctx, "capture.screenshot_ack", env.Id, new
+        {
+            saved = true,
+            fileName = result.FileName,
+            directory = result.Directory,
+            bytes = result.Bytes
+        }, ct);
+    }
+
+    private async Task HandleRecordStartAsync(SessionContext ctx, ControlEnvelope env, CancellationToken ct)
+    {
+        if (ctx.State != SessionState.Authenticated)
+        {
+            await SendErrorAsync(ctx.SessionId, "UNAUTHENTICATED", "Screen recording requires authentication.", fatal: true, ct);
+            await CleanupSessionAsync(ctx.SessionId, "UNAUTHENTICATED", ct);
+            return;
+        }
+        if (_captureService is null || !_captureConsent.AllowScreenRecording)
+        {
+            await SendErrorAsync(ctx.SessionId, "CAPABILITY_UNSUPPORTED", "Screen recording is disabled on the Windows host (enable consent first).", fatal: false, ct);
+            return;
+        }
+
+        var result = _captureService.StartRecording();
+        if (!result.Succeeded)
+        {
+            await SendErrorAsync(ctx.SessionId, result.ErrorCode ?? "RECORD_FAILED", result.Message ?? "Unable to start recording.", fatal: false, ct);
+            return;
+        }
+
+        await SendEnvelopeAsync(ctx, "capture.record_state", env.Id, new
+        {
+            recording = result.IsRecording,
+            frameCount = result.FrameCount,
+            outputPath = result.OutputPath
+        }, ct);
+        RaiseSnapshotChanged();
+    }
+
+    private async Task HandleRecordStopAsync(SessionContext ctx, ControlEnvelope env, CancellationToken ct)
+    {
+        if (ctx.State != SessionState.Authenticated)
+        {
+            await SendErrorAsync(ctx.SessionId, "UNAUTHENTICATED", "Screen recording requires authentication.", fatal: true, ct);
+            await CleanupSessionAsync(ctx.SessionId, "UNAUTHENTICATED", ct);
+            return;
+        }
+        if (_captureService is null)
+        {
+            await SendErrorAsync(ctx.SessionId, "CAPABILITY_UNSUPPORTED", "Screen recording service unavailable.", fatal: false, ct);
+            return;
+        }
+
+        var result = _captureService.StopRecording();
+        await SendEnvelopeAsync(ctx, "capture.record_state", env.Id, new
+        {
+            recording = result.IsRecording,
+            frameCount = result.FrameCount,
+            outputPath = result.OutputPath
+        }, ct);
+        RaiseSnapshotChanged();
     }
 
     private static bool TryGetRequiredString(JsonElement obj, string propName, out string value)

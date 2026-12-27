@@ -1,0 +1,172 @@
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Windows.Forms;
+using MovoDesk.Core;
+
+namespace MovoDesk.Platform.Windows;
+
+/// <summary>
+/// Real GDI+ screen capture service saving PNG screenshots and timestamped PNG frame-sequence
+/// recordings locally on Windows (zero external codecs/FFmpeg required).
+/// </summary>
+public sealed class WindowsScreenCaptureService : IScreenCaptureService, IDisposable
+{
+    private readonly object _lock = new();
+    private CancellationTokenSource? _recordCts;
+    private Task? _recordTask;
+    private string? _activeDir;
+    private int _frameCount;
+
+    public bool IsRecording
+    {
+        get { lock (_lock) { return _recordCts is not null; } }
+    }
+
+    public string? ActiveRecordingPath
+    {
+        get { lock (_lock) { return _activeDir; } }
+    }
+
+    public int RecordedFrameCount
+    {
+        get { lock (_lock) { return _frameCount; } }
+    }
+
+    public ScreenshotResult CaptureScreenshot()
+    {
+        try
+        {
+            string dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.MyPictures),
+                "MovoDesk");
+            Directory.CreateDirectory(dir);
+
+            string fileName = $"movodesk-{DateTime.Now:yyyyMMdd-HHmmss-fff}.png";
+            string fullPath = Path.Combine(dir, fileName);
+
+            using var bmp = CapturePrimaryScreenBitmap();
+            bmp.Save(fullPath, ImageFormat.Png);
+            long size = new FileInfo(fullPath).Length;
+
+            return new ScreenshotResult(Succeeded: true, FileName: fileName, Directory: dir, Bytes: size);
+        }
+        catch (Exception ex)
+        {
+            return new ScreenshotResult(Succeeded: false, ErrorCode: "CAPTURE_FAILED", Message: ex.Message);
+        }
+    }
+
+    public RecordingStateResult StartRecording()
+    {
+        lock (_lock)
+        {
+            if (_recordCts is not null)
+            {
+                return new RecordingStateResult(
+                    Succeeded: true,
+                    IsRecording: true,
+                    FrameCount: _frameCount,
+                    OutputPath: _activeDir);
+            }
+
+            try
+            {
+                string dir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.MyVideos),
+                    "MovoDesk",
+                    $"recording-{DateTime.Now:yyyyMMdd-HHmmss}");
+                Directory.CreateDirectory(dir);
+
+                _activeDir = dir;
+                _frameCount = 0;
+                _recordCts = new CancellationTokenSource();
+                var ct = _recordCts.Token;
+
+                // Honest frame-sequence recording (~5 FPS PNG frames, no external codec needed).
+                _recordTask = Task.Run(async () =>
+                {
+                    while (!ct.IsCancellationRequested)
+                    {
+                        try
+                        {
+                            int index;
+                            lock (_lock) { index = ++_frameCount; }
+                            string framePath = Path.Combine(dir, $"frame-{index:D6}.png");
+                            using var bmp = CapturePrimaryScreenBitmap();
+                            bmp.Save(framePath, ImageFormat.Png);
+                            await Task.Delay(200, ct);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            break;
+                        }
+                        catch
+                        {
+                            break;
+                        }
+                    }
+                }, ct);
+
+                return new RecordingStateResult(
+                    Succeeded: true,
+                    IsRecording: true,
+                    FrameCount: 0,
+                    OutputPath: dir);
+            }
+            catch (Exception ex)
+            {
+                _recordCts?.Dispose();
+                _recordCts = null;
+                _activeDir = null;
+                return new RecordingStateResult(
+                    Succeeded: false,
+                    IsRecording: false,
+                    ErrorCode: "RECORD_FAILED",
+                    Message: ex.Message);
+            }
+        }
+    }
+
+    public RecordingStateResult StopRecording()
+    {
+        CancellationTokenSource? cts;
+        Task? task;
+        string? dir;
+        int frames;
+
+        lock (_lock)
+        {
+            cts = _recordCts;
+            task = _recordTask;
+            dir = _activeDir;
+            frames = _frameCount;
+            _recordCts = null;
+            _recordTask = null;
+            _activeDir = null;
+        }
+
+        if (cts is not null)
+        {
+            cts.Cancel();
+            try { task?.Wait(TimeSpan.FromSeconds(2)); } catch { }
+            cts.Dispose();
+        }
+
+        return new RecordingStateResult(
+            Succeeded: true,
+            IsRecording: false,
+            FrameCount: frames,
+            OutputPath: dir);
+    }
+
+    private static Bitmap CapturePrimaryScreenBitmap()
+    {
+        Rectangle bounds = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1280, 720);
+        var bmp = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppArgb);
+        using var g = Graphics.FromImage(bmp);
+        g.CopyFromScreen(bounds.Location, Point.Empty, bounds.Size);
+        return bmp;
+    }
+
+    public void Dispose() => StopRecording();
+}

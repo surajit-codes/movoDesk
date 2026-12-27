@@ -26,6 +26,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -276,8 +277,10 @@ fun KeyboardScreen(sessionClient: MovoDeskSessionClient) {
 
 @Composable
 fun RemoteScreen(sessionClient: MovoDeskSessionClient) {
+    val snapshot by sessionClient.snapshot.collectAsState()
     val haptics = LocalHapticFeedback.current
     var showLockDialog by remember { mutableStateOf(false) }
+    var showRecordDialog by remember { mutableStateOf(false) }
 
     fun media(action: String) {
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -287,8 +290,9 @@ fun RemoteScreen(sessionClient: MovoDeskSessionClient) {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text("Media Playback", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -299,7 +303,7 @@ fun RemoteScreen(sessionClient: MovoDeskSessionClient) {
         }
         OutlinedButton(onClick = { media("stop") }) { Text("Stop") }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(6.dp))
         Text("Volume", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedButton(onClick = { media("vol_down") }) { Text("Vol -") }
@@ -307,11 +311,49 @@ fun RemoteScreen(sessionClient: MovoDeskSessionClient) {
             OutlinedButton(onClick = { media("vol_up") }) { Text("Vol +") }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(8.dp))
+        Text("Capture & Recording (Requires Host Consent)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(onClick = {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                sessionClient.requestScreenshot()
+            }) { Text("Screenshot") }
+            if (snapshot.isRecording) {
+                Button(onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    sessionClient.stopScreenRecording()
+                }) { Text("Stop Recording") }
+            } else {
+                Button(onClick = { showRecordDialog = true }) { Text("Start Recording") }
+            }
+        }
+        snapshot.captureStatus?.let { status ->
+            Text(status, style = MaterialTheme.typography.bodySmall)
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
         Text("System", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         OutlinedButton(onClick = { showLockDialog = true }) {
             Text("Lock PC")
         }
+    }
+
+    if (showRecordDialog) {
+        AlertDialog(
+            onDismissRequest = { showRecordDialog = false },
+            title = { Text("Start Screen Recording?") },
+            text = { Text("Saves timestamped PNG frames locally in Videos\\MovoDesk on your PC and displays a visible REC indicator.") },
+            confirmButton = {
+                Button(onClick = {
+                    showRecordDialog = false
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    sessionClient.startScreenRecording()
+                }) { Text("Start") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRecordDialog = false }) { Text("Cancel") }
+            }
+        )
     }
 
     if (showLockDialog) {

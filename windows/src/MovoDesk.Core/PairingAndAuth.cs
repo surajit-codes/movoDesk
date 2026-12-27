@@ -148,5 +148,7 @@ public sealed record SessionSnapshot(
     long? LastRttMs,
     bool PairingActive,
     DateTimeOffset? PairingExpiresAtUtc,
-    string? PairingTokenBase64Url
+    string? PairingTokenBase64Url,
+    bool IsRecording = false,
+    string? ActiveRecordingPath = null
 );

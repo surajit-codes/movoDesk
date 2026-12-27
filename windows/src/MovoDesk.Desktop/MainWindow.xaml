@@ -23,9 +23,13 @@
                         <Button x:Name="ToggleServerButton" Content="Start Server" Width="120" Height="30" Click="OnToggleServerClick" />
                         <TextBlock x:Name="SessionStatusText" Text="Active Session: None" VerticalAlignment="Center" Margin="16,0,0,0" />
                     </StackPanel>
-                    <StackPanel Orientation="Horizontal">
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
                         <CheckBox x:Name="AutostartCheckBox" Content="Start MovoDesk with Windows (current user)" Click="OnAutostartToggled" Margin="0,0,20,0" />
                         <CheckBox x:Name="MinimizeToTrayCheckBox" Content="Minimize to system tray on close" IsChecked="True" />
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal">
+                        <CheckBox x:Name="AllowScreenshotCheckBox" Content="Allow remote screenshot capture (Pictures\MovoDesk)" Click="OnConsentToggled" Margin="0,0,16,0" />
+                        <CheckBox x:Name="AllowRecordingCheckBox" Content="Allow remote screen recording (Videos\MovoDesk)" Click="OnConsentToggled" />
                     </StackPanel>
                 </StackPanel>
             </Border>
