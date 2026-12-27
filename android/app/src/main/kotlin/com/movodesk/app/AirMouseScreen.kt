@@ -160,6 +160,11 @@ fun AirMouseScreen(sessionClient: MovoDeskSessionClient) {
         Spacer(modifier = Modifier.height(4.dp))
         Text("Sensitivity: ${sensitivity.toInt()}", style = MaterialTheme.typography.bodySmall)
         Slider(value = sensitivity, onValueChange = { sensitivity = it }, valueRange = 300f..2200f)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FilterChip(selected = sensitivity == 650f, onClick = { sensitivity = 650f; smoothing = 0.25f }, label = { Text("Precision") })
+            FilterChip(selected = sensitivity == 950f, onClick = { sensitivity = 950f; smoothing = 0.35f }, label = { Text("Balanced") })
+            FilterChip(selected = sensitivity == 1500f, onClick = { sensitivity = 1500f; smoothing = 0.50f }, label = { Text("Fast") })
+        }
 
         Text("Smoothing (alpha): ${"%.2f".format(smoothing)}", style = MaterialTheme.typography.bodySmall)
         Slider(value = smoothing, onValueChange = { smoothing = it }, valueRange = 0.1f..0.85f)

@@ -51,9 +51,12 @@ class MainActivity : ComponentActivity() {
         val identity = AndroidKeystoreIdentity(this)
         val hostStore = PairedHostStore(this)
         val mdns = MdnsDiscoveryClient(this)
+        val prefs = getSharedPreferences("movodesk_ui_prefs", MODE_PRIVATE)
 
         setContent {
             var pairedHosts by remember { mutableStateOf(hostStore.listHosts()) }
+            var showOnboarding by remember { mutableStateOf(!prefs.getBoolean("onboarding_done", false)) }
+            var darkTheme by remember { mutableStateOf(prefs.getBoolean("dark_theme", false)) }
             val sessionClient = remember {
                 MovoDeskSessionClient(
                     deviceId = identity.deviceId,
@@ -76,7 +79,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            MaterialTheme {
+            MovoDeskTheme(darkTheme = darkTheme) {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     MovoDeskAppShell(
                         deviceName = identity.deviceName,
@@ -84,6 +87,16 @@ class MainActivity : ComponentActivity() {
                         sessionClient = sessionClient,
                         mdns = mdns,
                         pairedHosts = pairedHosts,
+                        darkTheme = darkTheme,
+                        onToggleTheme = {
+                            darkTheme = !darkTheme
+                            prefs.edit().putBoolean("dark_theme", darkTheme).apply()
+                        },
+                        showOnboarding = showOnboarding,
+                        onDismissOnboarding = {
+                            showOnboarding = false
+                            prefs.edit().putBoolean("onboarding_done", true).apply()
+                        },
                         onRemoveHost = { hostId ->
                             hostStore.removeHost(hostId)
                             pairedHosts = hostStore.listHosts()
@@ -102,6 +115,10 @@ private fun MovoDeskAppShell(
     sessionClient: MovoDeskSessionClient,
     mdns: MdnsDiscoveryClient,
     pairedHosts: List<PairedHost>,
+    darkTheme: Boolean,
+    onToggleTheme: () -> Unit,
+    showOnboarding: Boolean,
+    onDismissOnboarding: () -> Unit,
     onRemoveHost: (String) -> Unit
 ) {
     val snapshot by sessionClient.snapshot.collectAsState()
@@ -134,8 +151,26 @@ private fun MovoDeskAppShell(
                     style = MaterialTheme.typography.labelSmall
                 )
             }
-            if (snapshot.state != SessionState.CLOSED) {
-                TextButton(onClick = { sessionClient.disconnect() }) { Text("Disconnect") }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onToggleTheme) {
+                    Text(if (darkTheme) "Light" else "Dark")
+                }
+                if (snapshot.state != SessionState.CLOSED) {
+                    TextButton(onClick = { sessionClient.disconnect() }) { Text("Disconnect") }
+                }
+            }
+        }
+
+        if (showOnboarding) {
+            Card(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Local Wi-Fi Control (No Cloud)", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Connect phone and PC to the same Private Wi-Fi network. Internet/multicast permissions are used solely for local discovery and encrypted wss:// pairing. BLE is deferred pending hardware spike.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    TextButton(onClick = onDismissOnboarding) { Text("Got it") }
+                }
             }
         }
 

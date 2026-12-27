@@ -83,6 +83,11 @@ fun TrackpadScreen(sessionClient: MovoDeskSessionClient) {
             onValueChange = { sensitivity = it },
             valueRange = 0.5f..4.0f
         )
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FilterChip(selected = sensitivity == 0.9f, onClick = { sensitivity = 0.9f }, label = { Text("Slow") })
+            FilterChip(selected = sensitivity == 1.6f, onClick = { sensitivity = 1.6f }, label = { Text("Normal") })
+            FilterChip(selected = sensitivity == 2.8f, onClick = { sensitivity = 2.8f }, label = { Text("Fast") })
+        }
 
         // Multi-touch trackpad surface
         Box(

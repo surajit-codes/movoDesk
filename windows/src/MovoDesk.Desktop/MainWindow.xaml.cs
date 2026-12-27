@@ -1,5 +1,6 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Windows;
-using System.Windows.Controls;
 using MovoDesk.Core;
 using MovoDesk.Infrastructure;
 using MovoDesk.Platform.Windows;
@@ -13,7 +14,9 @@ public partial class MainWindow : Window
     private readonly SessionManager _sessionManager;
     private readonly MovoDeskWebSocketServer _wsServer;
     private readonly MdnsServiceAdvertiser _mdns;
+    private readonly TrayIconController _tray;
     private string? _pendingSessionId;
+    private bool _isExplicitExit;
 
     public MainWindow()
     {
@@ -28,12 +31,32 @@ public partial class MainWindow : Window
             new WindowsInputInjector());
         _wsServer = new MovoDeskWebSocketServer(_hostIdentity, _sessionManager);
         _mdns = new MdnsServiceAdvertiser();
+        _tray = new TrayIconController(
+            onShow: () => Dispatcher.Invoke(() =>
+            {
+                Show();
+                WindowState = WindowState.Normal;
+                Activate();
+            }),
+            onExit: () => Dispatcher.Invoke(() =>
+            {
+                _isExplicitExit = true;
+                Close();
+            }));
 
         _sessionManager.SnapshotChanged += OnSnapshotChanged;
         _sessionManager.PairingApprovalRequested += OnPairingApprovalRequested;
 
         CertFingerprintText.Text = $"TLS Cert SHA-256: {_hostIdentity.CertificateSha256Base64Url}";
+        UipiStatusText.Text = UipiDetector.IsCurrentProcessElevated()
+            ? "Privilege Mode: Elevated (Administrator)"
+            : "Privilege Mode: Standard user (recommended; elevated windows report UIPI_BLOCKED)";
+        AutostartCheckBox.IsChecked = StartupManager.IsEnabled();
+        FirewallHintText.Text = FirewallStatusHelper.GetNetworkProfileHint();
+        FirewallCmdBox.Text = FirewallStatusHelper.GetFirewallCommandHint(MovoDeskWebSocketServer.DefaultPort);
+
         RefreshDeviceList();
+        Closing += OnWindowClosing;
         Closed += OnWindowClosed;
     }
 
@@ -51,6 +74,7 @@ public partial class MainWindow : Window
                 EndpointText.Text = $"Endpoint: wss://{ip}:{_wsServer.Port}/ws/v1";
                 ToggleServerButton.Content = "Stop Server";
                 TogglePairingButton.IsEnabled = true;
+                _tray.UpdateTooltip($"MovoDesk: Running ({ip}:{_wsServer.Port})");
             }
             else
             {
@@ -62,15 +86,31 @@ public partial class MainWindow : Window
                 ToggleServerButton.Content = "Start Server";
                 TogglePairingButton.IsEnabled = false;
                 QrUriBox.Text = "";
+                _tray.UpdateTooltip("MovoDesk: Stopped");
             }
         }
         catch (Exception ex)
         {
-            MessageBox.Show($"Server error: {ex.Message}", "MovoDesk", MessageBoxButton.OK, MessageBoxImage.Error);
+            System.Windows.MessageBox.Show($"Server error: {ex.Message}", "MovoDesk", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
         {
             ToggleServerButton.IsEnabled = true;
+        }
+    }
+
+    private void OnAutostartToggled(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            bool enable = AutostartCheckBox.IsChecked == true;
+            string exePath = Process.GetCurrentProcess().MainModule?.FileName ?? "";
+            StartupManager.SetEnabled(enable, exePath);
+        }
+        catch (Exception ex)
+        {
+            System.Windows.MessageBox.Show($"Unable to update startup setting: {ex.Message}", "MovoDesk", MessageBoxButton.OK, MessageBoxImage.Warning);
+            AutostartCheckBox.IsChecked = StartupManager.IsEnabled();
         }
     }
 
@@ -117,8 +157,15 @@ public partial class MainWindow : Window
 
     private async void OnRevokeDeviceClick(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { Tag: string deviceId })
+        if (sender is System.Windows.Controls.Button { Tag: string deviceId })
         {
+            var confirm = System.Windows.MessageBox.Show(
+                "Revoke this device? Any active session will be disconnected immediately.",
+                "Revoke Paired Device",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question);
+            if (confirm != MessageBoxResult.Yes) return;
+
             await _sessionManager.RevokeDeviceAsync(deviceId, CancellationToken.None);
             RefreshDeviceList();
         }
@@ -149,6 +196,9 @@ public partial class MainWindow : Window
     {
         Dispatcher.Invoke(() =>
         {
+            Show();
+            WindowState = WindowState.Normal;
+            Activate();
             _pendingSessionId = req.SessionId;
             ApprovalHeaderText.Text = $"Pending {req.Mode} Pairing Request";
             ApprovalDetailText.Text = $"Device: {req.DeviceName} ({req.DeviceId}) from {req.RemoteIp}";
@@ -163,8 +213,18 @@ public partial class MainWindow : Window
         DevicesListBox.ItemsSource = _deviceStore.ListDevices();
     }
 
+    private void OnWindowClosing(object? sender, CancelEventArgs e)
+    {
+        if (!_isExplicitExit && MinimizeToTrayCheckBox.IsChecked == true)
+        {
+            e.Cancel = true;
+            Hide();
+        }
+    }
+
     private async void OnWindowClosed(object? sender, EventArgs e)
     {
+        _tray.Dispose();
         _mdns.Dispose();
         await _wsServer.DisposeAsync();
         _hostIdentity.Dispose();
