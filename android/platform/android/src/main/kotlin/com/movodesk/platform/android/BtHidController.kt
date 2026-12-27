@@ -140,6 +140,31 @@ class BtHidController(private val context: Context) {
         hid.sendReport(host, REPORT_ID_KEYBOARD, ByteArray(8))
     }
 
+    /**
+     * Sends a simultaneous multi-key keyboard report (up to 6 non-modifier keys + modifier byte)
+     * so Gamepad/FPS movement (e.g., W + D + Shift + Space) holds cleanly without auto-release.
+     */
+    fun sendKeyboardState(modifierMask: Int, heldUsages: Set<Int>) {
+        val hid = hidDevice ?: return
+        val host = hostDevice ?: return
+        val report = ByteArray(8)
+        report[0] = modifierMask.toByte()
+        var slot = 2
+        for (usage in heldUsages) {
+            if (slot >= 8) break
+            report[slot++] = usage.toByte()
+        }
+        hid.sendReport(host, REPORT_ID_KEYBOARD, report)
+    }
+
+    fun releaseAll() {
+        val hid = hidDevice ?: return
+        val host = hostDevice ?: return
+        hid.sendReport(host, REPORT_ID_KEYBOARD, ByteArray(8))
+        hid.sendReport(host, REPORT_ID_MOUSE, ByteArray(4))
+        hid.sendReport(host, REPORT_ID_CONSUMER, ByteArray(2))
+    }
+
     fun sendConsumerControl(usage16: Int) {
         val hid = hidDevice ?: return
         val host = hostDevice ?: return

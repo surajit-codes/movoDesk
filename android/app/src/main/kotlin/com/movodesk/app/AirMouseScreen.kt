@@ -63,6 +63,7 @@ fun AirMouseScreen(
     val haptics = LocalHapticFeedback.current
     val scrollCoalescer = remember { ScrollDeltaCoalescer() }
     val isLive = airMouseEnabled && sensorAvailable
+    val isLandscape = androidx.compose.ui.platform.LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
 
     Box(
         modifier = Modifier
@@ -211,7 +212,7 @@ fun AirMouseScreen(
             }
         }
 
-        // Prominent top ON / OFF toggle pill
+        // Prominent top ON / OFF toggle pill (includes Recenter & Calibrate inline in landscape)
         Surface(
             color = MovoSurface,
             shape = RoundedCornerShape(24.dp),
@@ -219,18 +220,18 @@ fun AirMouseScreen(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 54.dp, top = 12.dp)
+                .padding(start = 12.dp, end = 54.dp, top = if (isLandscape) 6.dp else 12.dp)
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = if (isLandscape) 6.dp else 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = when {
                             !sensorAvailable -> "No gyroscope available"
-                            isLive && isConnected -> "Active • $sensorName"
+                            isLive && isConnected -> if (isLandscape) "Air Mouse Active" else "Active • $sensorName"
                             isLive -> "Armed • connect PC or TV"
                             else -> "Air Mouse Off"
                         },
@@ -238,11 +239,29 @@ fun AirMouseScreen(
                         fontWeight = FontWeight.SemiBold,
                         color = if (isLive) MovoGlassCrisp else MovoText
                     )
-                    Text(
-                        text = "Moves cursor across tabs (pauses on Trackpad)",
-                        fontSize = 10.sp,
-                        color = MovoMuted
-                    )
+                    if (!isLandscape) {
+                        Text(
+                            text = "Moves cursor across tabs (pauses on Trackpad)",
+                            fontSize = 10.sp,
+                            color = MovoMuted
+                        )
+                    }
+                }
+                if (isLandscape) {
+                    OutlinedButton(
+                        shape = RoundedCornerShape(16.dp),
+                        onClick = {
+                            onRecenter()
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                    ) { Text("Recenter", fontSize = 11.sp) }
+                    OutlinedButton(
+                        shape = RoundedCornerShape(16.dp),
+                        onClick = {
+                            onCalibrateBias()
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        }
+                    ) { Text("Calibrate", fontSize = 11.sp) }
                 }
                 if (sensorAvailable) {
                     Button(
@@ -266,30 +285,32 @@ fun AirMouseScreen(
             }
         }
 
-        // Minimal bottom dock: Recenter & Calibrate
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth()
-                .padding(start = 12.dp, end = 54.dp, bottom = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            OutlinedButton(
-                modifier = Modifier.weight(1f).height(46.dp),
-                shape = RoundedCornerShape(16.dp),
-                onClick = {
-                    onRecenter()
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                }
-            ) { Text("Recenter", fontSize = 13.sp) }
-            OutlinedButton(
-                modifier = Modifier.weight(1f).height(46.dp),
-                shape = RoundedCornerShape(16.dp),
-                onClick = {
-                    onCalibrateBias()
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                }
-            ) { Text("Calibrate", fontSize = 13.sp) }
+        // Minimal bottom dock: Recenter & Calibrate (portrait only; inline at top in landscape)
+        if (!isLandscape) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 54.dp, bottom = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    modifier = Modifier.weight(1f).height(46.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    onClick = {
+                        onRecenter()
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                ) { Text("Recenter", fontSize = 13.sp) }
+                OutlinedButton(
+                    modifier = Modifier.weight(1f).height(46.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    onClick = {
+                        onCalibrateBias()
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    }
+                ) { Text("Calibrate", fontSize = 13.sp) }
+            }
         }
     }
 }

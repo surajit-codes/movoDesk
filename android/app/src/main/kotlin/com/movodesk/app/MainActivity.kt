@@ -5,6 +5,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -27,6 +28,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,6 +37,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -500,12 +504,13 @@ private fun MovoDeskShell(
     val context = LocalContext.current
     val navItems = listOf(
         "Remote" to NavIcons.Remote,
-        "Trackpad" to NavIcons.Trackpad,
+        "Pad" to NavIcons.Trackpad,
         "Air" to NavIcons.AirMouse,
         "Keys" to NavIcons.Keyboard,
-        "Settings" to NavIcons.Settings
+        "Game" to NavIcons.Gamepad,
+        "Set" to NavIcons.Settings
     )
-    var selectedTab by remember { mutableIntStateOf(if (pairedHosts.isEmpty()) 4 else 0) }
+    var selectedTab by remember { mutableIntStateOf(if (pairedHosts.isEmpty()) 5 else 0) }
     var airMouseEnabled by remember { mutableStateOf(false) }
 
     val isConnected = snapshot.state == SessionState.AUTHENTICATED
@@ -560,7 +565,230 @@ private fun MovoDeskShell(
         )
     }
 
-    Scaffold(
+    val isLandscape = currentOrientation == Configuration.ORIENTATION_LANDSCAPE
+    var railCollapsed by remember { mutableStateOf(false) }
+
+    val statusDotColor = when {
+        snapshot.isRecording -> MovoDanger
+        snapshot.isPreviewActive -> MovoPrimary
+        isConnected -> MovoPrimary
+        useBleTransport -> MovoSecondary
+        else -> MovoMuted
+    }
+
+    val activeTabContent: @Composable (Modifier) -> Unit = { mod ->
+        Box(modifier = mod) {
+            when (if (guestSlidesOnly) 0 else selectedTab) {
+                0 -> RemoteScreen(
+                    sessionClient = sessionClient,
+                    onSendFilesClick = onSendFilesClick,
+                    btHidConnected = btHidConnected,
+                    onSendBtHidTvKey = { keyName -> service.btHidController.sendTvKey(keyName) }
+                )
+                1 -> TrackpadScreen(
+                    sessionClient = sessionClient,
+                    sensitivity = trackpadSens,
+                    scrollSpeed = scrollSpeed,
+                    airMouseEnabled = airMouseEnabled,
+                    onToggleAirMouse = {
+                        val next = !airMouseEnabled
+                        airMouseEnabled = next
+                        if (next) {
+                            service.airProcessor.resetCalibration()
+                            selectedTab = 2
+                        }
+                    }
+                )
+                2 -> AirMouseScreen(
+                    sessionClient = sessionClient,
+                    airMouseEnabled = airMouseEnabled,
+                    isConnected = isAnyConnected,
+                    sensorAvailable = service.isAirSensorAvailable,
+                    sensorName = service.airSensorName,
+                    scrollSpeed = scrollSpeed,
+                    onToggleAirMouse = {
+                        airMouseEnabled = !airMouseEnabled
+                        if (airMouseEnabled) service.airProcessor.resetCalibration()
+                    },
+                    onRecenter = { service.airProcessor.recenter() },
+                    onCalibrateBias = { service.airProcessor.resetCalibration() }
+                )
+                3 -> KeyboardPanel(sessionClient)
+                4 -> GamepadScreen(
+                    sessionClient = sessionClient,
+                    btHidConnected = btHidConnected,
+                    btHidController = service.btHidController,
+                    gyroAimEnabled = airMouseEnabled,
+                    onToggleGyroAim = { enable ->
+                        airMouseEnabled = enable
+                        if (enable) service.airProcessor.resetCalibration()
+                    }
+                )
+                5 -> SettingsConnectScreen(
+                    deviceName = deviceName,
+                    deviceId = deviceId,
+                    sessionClient = sessionClient,
+                    bleStatus = bleStatus,
+                    useBleTransport = useBleTransport,
+                    profileName = profileName,
+                    scrollSpeed = scrollSpeed,
+                    cursorStyle = cursorStyle,
+                    airMouseEnabled = airMouseEnabled,
+                    onToggleAirMouse = {
+                        airMouseEnabled = it
+                        if (it) service.airProcessor.resetCalibration()
+                    },
+                    onScrollSpeedChange = onScrollSpeedChange,
+                    onSelectCursorStyle = onSelectCursorStyle,
+                    onSendFilesClick = onSendFilesClick,
+                    pointerAccel = pointerAccel,
+                    autoReconnect = autoReconnect,
+                    keepAwake = keepAwake,
+                    hapticsLevel = hapticsLevel,
+                    onSelectProfile = onSelectProfile,
+                    onToggleAccel = onToggleAccel,
+                    onToggleAutoReconnect = onToggleAutoReconnect,
+                    onToggleKeepAwake = onToggleKeepAwake,
+                    onSelectHaptics = onSelectHaptics,
+                    onSelectBle = onSelectBle,
+                    onSelectWifi = onSelectWifi,
+                    btHidEnabled = btHidEnabled,
+                    btHidStatus = btHidStatus,
+                    onToggleBtHid = onToggleBtHid,
+                    volumeClickEnabled = volumeClickEnabled,
+                    onToggleVolumeClick = onToggleVolumeClick,
+                    dwellToClickEnabled = dwellToClickEnabled,
+                    onToggleDwellToClick = onToggleDwellToClick,
+                    clutchModeEnabled = clutchModeEnabled,
+                    onToggleClutchMode = onToggleClutchMode,
+                    guestSlidesOnly = guestSlidesOnly,
+                    onToggleGuestSlidesOnly = onToggleGuestSlidesOnly,
+                    floatingBubbleEnabled = floatingBubbleEnabled,
+                    onToggleFloatingBubble = onToggleFloatingBubble,
+                    onScanQrClick = onScanQrClick,
+                    qrError = qrError,
+                    mdns = mdns,
+                    pairedHosts = pairedHosts,
+                    themeName = themeName,
+                    onSelectTheme = onSelectTheme,
+                    showOnboarding = showOnboarding,
+                    onDismissOnboarding = onDismissOnboarding,
+                    onRemoveHost = onRemoveHost
+                )
+            }
+        }
+    }
+
+    if (isLandscape) {
+        // Landscape: Hide tall top/bottom bars -> slim collapsible left-edge icon Navigation Rail
+        // gives ~90%+ of screen height directly to the active control surface.
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .displayCutoutPadding()
+        ) {
+            if (railCollapsed) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .width(26.dp)
+                        .background(MovoSurface)
+                        .clickable { railCollapsed = false },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(statusDotColor))
+                        Icon(RemoteIcons.ChevronRight, contentDescription = "Expand nav", tint = MovoSecondary, modifier = Modifier.size(16.dp))
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .width(48.dp)
+                        .background(MovoSurface)
+                        .padding(vertical = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    // Top status dot + RTT tap shortcut to Settings
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .clickable { selectedTab = 5 },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(modifier = Modifier.size(9.dp).clip(CircleShape).background(statusDotColor))
+                    }
+
+                    // Icon-only tab rail
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        navItems.forEachIndexed { idx, (label, icon) ->
+                            val selected = selectedTab == idx
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        if (selected) MovoGlassActive.copy(alpha = 0.24f)
+                                        else androidx.compose.ui.graphics.Color.Transparent
+                                    )
+                                    .clickable { selectedTab = idx },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = label,
+                                    tint = if (selected) MovoPrimary else MovoMuted,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Collapse rail button
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .clickable { railCollapsed = true },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(RemoteIcons.ChevronLeft, contentDescription = "Collapse nav", tint = MovoMuted, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+
+            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                activeTabContent(Modifier.fillMaxSize())
+                snapshot.warningCode?.let { code ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 6.dp)
+                            .clickable { sessionClient.clearWarning() }
+                    ) {
+                        Text(
+                            text = if (code == "UIPI_BLOCKED") "UIPI blocked (elevated window) • tap to dismiss" else "${snapshot.statusMessage} • tap",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+        }
+    } else {
+        Scaffold(
         topBar = {
             Column(
                 modifier = Modifier
@@ -577,13 +805,7 @@ private fun MovoDeskShell(
                 ) {
                     Text("MovoDesk", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = MaterialTheme.colorScheme.onBackground)
 
-                    val dotColor = when {
-                        snapshot.isRecording -> MovoDanger
-                        snapshot.isPreviewActive -> MovoPrimary
-                        isConnected -> MovoPrimary
-                        useBleTransport -> MovoSecondary
-                        else -> MovoMuted
-                    }
+                    val dotColor = statusDotColor
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -618,7 +840,7 @@ private fun MovoDeskShell(
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceVariant,
                             shape = RoundedCornerShape(20.dp),
-                            modifier = Modifier.clickable { selectedTab = 4 }
+                            modifier = Modifier.clickable { selectedTab = 5 }
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -756,96 +978,8 @@ private fun MovoDeskShell(
             }
         }
     ) { innerPadding ->
-        Box(modifier = Modifier.padding(innerPadding).fillMaxSize()) {
-            when (if (guestSlidesOnly) 0 else selectedTab) {
-                0 -> RemoteScreen(
-                    sessionClient = sessionClient,
-                    onSendFilesClick = onSendFilesClick,
-                    btHidConnected = btHidConnected,
-                    onSendBtHidTvKey = { keyName -> service.btHidController.sendTvKey(keyName) }
-                )
-                1 -> TrackpadScreen(
-                    sessionClient = sessionClient,
-                    sensitivity = trackpadSens,
-                    scrollSpeed = scrollSpeed,
-                    airMouseEnabled = airMouseEnabled,
-                    onToggleAirMouse = {
-                        val next = !airMouseEnabled
-                        airMouseEnabled = next
-                        if (next) {
-                            service.airProcessor.resetCalibration()
-                            selectedTab = 2 // Switch cleanly into Air Mouse surface so sensor loop starts immediately!
-                        }
-                    }
-                )
-                2 -> AirMouseScreen(
-                    sessionClient = sessionClient,
-                    airMouseEnabled = airMouseEnabled,
-                    isConnected = isAnyConnected,
-                    sensorAvailable = service.isAirSensorAvailable,
-                    sensorName = service.airSensorName,
-                    scrollSpeed = scrollSpeed,
-                    onToggleAirMouse = {
-                        airMouseEnabled = !airMouseEnabled
-                        if (airMouseEnabled) service.airProcessor.resetCalibration()
-                    },
-                    onRecenter = { service.airProcessor.recenter() },
-                    onCalibrateBias = { service.airProcessor.resetCalibration() }
-                )
-                3 -> KeyboardPanel(sessionClient)
-                4 -> SettingsConnectScreen(
-                    deviceName = deviceName,
-                    deviceId = deviceId,
-                    sessionClient = sessionClient,
-                    bleStatus = bleStatus,
-                    useBleTransport = useBleTransport,
-                    profileName = profileName,
-                    scrollSpeed = scrollSpeed,
-                    cursorStyle = cursorStyle,
-                    airMouseEnabled = airMouseEnabled,
-                    onToggleAirMouse = {
-                        airMouseEnabled = it
-                        if (it) service.airProcessor.resetCalibration()
-                    },
-                    onScrollSpeedChange = onScrollSpeedChange,
-                    onSelectCursorStyle = onSelectCursorStyle,
-                    onSendFilesClick = onSendFilesClick,
-                    pointerAccel = pointerAccel,
-                    autoReconnect = autoReconnect,
-                    keepAwake = keepAwake,
-                    hapticsLevel = hapticsLevel,
-                    onSelectProfile = onSelectProfile,
-                    onToggleAccel = onToggleAccel,
-                    onToggleAutoReconnect = onToggleAutoReconnect,
-                    onToggleKeepAwake = onToggleKeepAwake,
-                    onSelectHaptics = onSelectHaptics,
-                    onSelectBle = onSelectBle,
-                    onSelectWifi = onSelectWifi,
-                    btHidEnabled = btHidEnabled,
-                    btHidStatus = btHidStatus,
-                    onToggleBtHid = onToggleBtHid,
-                    volumeClickEnabled = volumeClickEnabled,
-                    onToggleVolumeClick = onToggleVolumeClick,
-                    dwellToClickEnabled = dwellToClickEnabled,
-                    onToggleDwellToClick = onToggleDwellToClick,
-                    clutchModeEnabled = clutchModeEnabled,
-                    onToggleClutchMode = onToggleClutchMode,
-                    guestSlidesOnly = guestSlidesOnly,
-                    onToggleGuestSlidesOnly = onToggleGuestSlidesOnly,
-                    floatingBubbleEnabled = floatingBubbleEnabled,
-                    onToggleFloatingBubble = onToggleFloatingBubble,
-                    onScanQrClick = onScanQrClick,
-                    qrError = qrError,
-                    mdns = mdns,
-                    pairedHosts = pairedHosts,
-                    themeName = themeName,
-                    onSelectTheme = onSelectTheme,
-                    showOnboarding = showOnboarding,
-                    onDismissOnboarding = onDismissOnboarding,
-                    onRemoveHost = onRemoveHost
-                )
-            }
-        }
+        activeTabContent(Modifier.padding(innerPadding).fillMaxSize())
+    }
     }
 }
 
@@ -1086,6 +1220,15 @@ private fun SettingsConnectScreen(
             }
             Text(
                 text = if (btHidEnabled) btHidStatus else "Wi-Fi / BLE (Windows App): Full MovoDesk feature set (screenshots, recording, file transfer, live preview).\nBluetooth HID (No App Needed): Smart TVs (Android TV / Google TV / Samsung / LG), PC, Mac & Linux for Mouse, Keyboard & TV Remote.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        // Honest Gamepad / XInput compatibility note
+        SettingsCard("GAMEPAD & XINPUT") {
+            Text(
+                "Works out-of-the-box for PC games via Keyboard+Mouse emulation (WASD, Mouse Look, LMB/RMB, Space, Shift, Ctrl, R, E, G, 1–4). Analog Xbox XInput emulation requires an optional virtual driver (ViGEmBus) not bundled with MovoDesk.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
