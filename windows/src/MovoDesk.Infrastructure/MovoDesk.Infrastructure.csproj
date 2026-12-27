@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>MovoDesk.Infrastructure</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\MovoDesk.Core\MovoDesk.Core.csproj" />
+    <ProjectReference Include="..\MovoDesk.Protocol\MovoDesk.Protocol.csproj" />
+  </ItemGroup>
+</Project>

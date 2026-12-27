@@ -1,0 +1,114 @@
+{
+  "version": 1,
+  "controlEnvelopes": [
+    {
+      "name": "session_hello",
+      "json": "{\"v\":1,\"type\":\"session.hello\",\"id\":\"hello-1\",\"seq\":1,\"ts\":1766843742100,\"payload\":{\"deviceId\":\"android-01\",\"platform\":\"android\",\"major\":1,\"minor\":0,\"capabilities\":[\"trackpad\",\"keyboard_unicode\",\"media_controls\",\"binary_fast_path\"]}}",
+      "expectedV": 1,
+      "expectedType": "session.hello",
+      "expectedId": "hello-1",
+      "expectedSeq": 1,
+      "expectedTs": 1766843742100
+    },
+    {
+      "name": "session_hello_ack",
+      "json": "{\"v\":1,\"type\":\"session.hello_ack\",\"id\":\"hello-1\",\"seq\":1,\"ts\":1766843742105,\"payload\":{\"hostId\":\"win-host-01\",\"major\":1,\"minor\":0,\"maxJsonFrameBytes\":65536,\"pointerScale\":0.25,\"capabilities\":[\"trackpad\",\"keyboard_unicode\",\"media_controls\",\"binary_fast_path\"]}}",
+      "expectedV": 1,
+      "expectedType": "session.hello_ack",
+      "expectedId": "hello-1",
+      "expectedSeq": 1,
+      "expectedTs": 1766843742105
+    },
+    {
+      "name": "session_ping_null_id",
+      "json": "{\"v\":1,\"type\":\"session.ping\",\"id\":null,\"seq\":2,\"ts\":1766843743000,\"payload\":{}}",
+      "expectedV": 1,
+      "expectedType": "session.ping",
+      "expectedId": null,
+      "expectedSeq": 2,
+      "expectedTs": 1766843743000
+    }
+  ],
+  "binaryFrames": [
+    {
+      "name": "pointer_delta_positive_airmouse",
+      "opcode": "0x01",
+      "hex": "0101000A00F6FF0100",
+      "seq": 1,
+      "dx": 10,
+      "dy": -10,
+      "isAirMouse": true,
+      "coalesced": false
+    },
+    {
+      "name": "pointer_delta_max_seq_wrap_boundary",
+      "opcode": "0x01",
+      "hex": "01FFFF0080FF7F0300",
+      "seq": 65535,
+      "dx": -32768,
+      "dy": 32767,
+      "isAirMouse": true,
+      "coalesced": true
+    },
+    {
+      "name": "scroll_delta_vertical_and_horizontal",
+      "opcode": "0x02",
+      "hex": "020200FCFF040000",
+      "seq": 2,
+      "scrollX": -4,
+      "scrollY": 4
+    },
+    {
+      "name": "button_event_left_click",
+      "opcode": "0x03",
+      "hex": "0303000102",
+      "seq": 3,
+      "button": 1,
+      "action": 2
+    }
+  ],
+  "malformedBinaryFrames": [
+    { "name": "empty_frame", "hex": "" },
+    { "name": "unknown_opcode", "hex": "9901000000" },
+    { "name": "pointer_too_short", "hex": "0101000A00F6FF01" },
+    { "name": "pointer_reserved_flag_bit", "hex": "010100000000000400" },
+    { "name": "pointer_nonzero_reserved_byte", "hex": "010100000000000001" },
+    { "name": "scroll_too_long", "hex": "020100000000000000" },
+    { "name": "scroll_nonzero_flags", "hex": "0201000000000001" },
+    { "name": "button_invalid_button_code", "hex": "0301000401" },
+    { "name": "button_invalid_action_code", "hex": "0301000103" }
+  ],
+  "replayWindowCases": [
+    { "name": "first_packet_zero", "seq": 0, "expected": "Accept" },
+    { "name": "in_order_one", "seq": 1, "expected": "Accept" },
+    { "name": "duplicate_one", "seq": 1, "expected": "Duplicate" },
+    { "name": "out_of_order_skip_to_five", "seq": 5, "expected": "Accept" },
+    { "name": "late_arrival_three", "seq": 3, "expected": "Accept" },
+    { "name": "duplicate_three", "seq": 3, "expected": "Duplicate" },
+    { "name": "advance_to_30000", "seq": 30000, "expected": "Accept" },
+    { "name": "advance_to_60000", "seq": 60000, "expected": "Accept" },
+    { "name": "advance_to_65534", "seq": 65534, "expected": "Accept" },
+    { "name": "wrap_to_0", "seq": 0, "expected": "Accept" },
+    { "name": "wrap_to_2", "seq": 2, "expected": "Accept" },
+    { "name": "late_across_wrap_65535", "seq": 65535, "expected": "Accept" },
+    { "name": "dup_across_wrap_65535", "seq": 65535, "expected": "Duplicate" },
+    { "name": "stale_outside_window_65400", "seq": 65400, "expected": "TooOld" }
+  ],
+  "ecdsaP1363DerVectors": [
+    {
+      "name": "both_positive_no_leading_zero",
+      "p1363Hex": "11111111111111111111111111111111111111111111111111111111111111112222222222222222222222222222222222222222222222222222222222222222",
+      "derHex": "30440220111111111111111111111111111111111111111111111111111111111111111102202222222222222222222222222222222222222222222222222222222222222222"
+    },
+    {
+      "name": "high_bit_set_requires_der_zero_pad",
+      "p1363Hex": "8111111111111111111111111111111111111111111111111111111111111111F222222222222222222222222222222222222222222222222222222222222222",
+      "derHex": "30460221008111111111111111111111111111111111111111111111111111111111111111022100F222222222222222222222222222222222222222222222222222222222222222"
+    },
+    {
+      "name": "leading_zeros_stripped_in_der",
+      "p1363Hex": "00001111111111111111111111111111111111111111111111111111111111110000000000000000000000000000000000000000000000000000000000000001",
+      "derHex": "3023021E111111111111111111111111111111111111111111111111111111111111020101"
+    }
+  ]
+}

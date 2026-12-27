@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <RootNamespace>MovoDesk.Desktop</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\MovoDesk.Protocol\MovoDesk.Protocol.csproj" />
+    <ProjectReference Include="..\MovoDesk.Core\MovoDesk.Core.csproj" />
+    <ProjectReference Include="..\MovoDesk.Infrastructure\MovoDesk.Infrastructure.csproj" />
+    <ProjectReference Include="..\MovoDesk.Platform.Windows\MovoDesk.Platform.Windows.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://movodesk.local/protocol/v1/control-envelope.schema.json",
+  "title": "MovoDesk v1 Control Envelope",
+  "type": "object",
+  "required": ["v", "type", "seq", "ts", "payload"],
+  "properties": {
+    "v": { "type": "integer", "const": 1 },
+    "type": { "type": "string", "minLength": 1 },
+    "id": { "type": ["string", "null"] },
+    "seq": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
+    "ts": { "type": "integer" },
+    "payload": { "type": "object" }
+  },
+  "additionalProperties": false
+}
