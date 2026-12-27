@@ -105,7 +105,7 @@ private fun MovoDeskAppShell(
     onRemoveHost: (String) -> Unit
 ) {
     val snapshot by sessionClient.snapshot.collectAsState()
-    val tabs = listOf("Connect", "Trackpad", "Keyboard", "Remote")
+    val tabs = listOf("Connect", "Trackpad", "Air", "Keys", "Remote")
     var selectedTab by remember { mutableIntStateOf(0) }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -174,8 +174,9 @@ private fun MovoDeskAppShell(
         when (selectedTab) {
             0 -> ConnectScreen(deviceName, deviceId, sessionClient, mdns, pairedHosts, onRemoveHost)
             1 -> TrackpadScreen(sessionClient)
-            2 -> KeyboardScreen(sessionClient)
-            3 -> RemoteScreen(sessionClient)
+            2 -> AirMouseScreen(sessionClient)
+            3 -> KeyboardScreen(sessionClient)
+            4 -> RemoteScreen(sessionClient)
         }
     }
 }
