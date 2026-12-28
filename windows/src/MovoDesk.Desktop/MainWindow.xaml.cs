@@ -1,7 +1,11 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Net.Http;
+using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Windows;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using MovoDesk.Core;
@@ -13,6 +17,9 @@ namespace MovoDesk.Desktop;
 
 public partial class MainWindow : Window
 {
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+    private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     private readonly DpapiHostIdentityProvider _hostIdentity;
     private readonly DpapiTrustedDeviceStore _deviceStore;
     private readonly SessionManager _sessionManager;
@@ -23,8 +30,28 @@ public partial class MainWindow : Window
     private readonly TrayIconController _tray;
     private readonly CursorOverlayWindow _cursorOverlay;
     private RecordingIndicatorWindow? _recordingIndicator;
+    private PhoneMirrorWindow? _mirrorWindow;
+    private PhoneCameraWindow? _cameraWindow;
+    private readonly PhoneAudioPlayer _audioPlayer = new();
+    private readonly VirtualCamBridge _vcamBridge = new();
+    private string _selectedCameraRes = "720p";
+    private int _selectedCameraFps = 15;
+    private byte[]? _lastCameraJpeg;
+    private bool _cameraActive;
+    private readonly HttpClient _phoneHttp = new() { Timeout = TimeSpan.FromSeconds(15) };
+    private bool _phoneStorageGranted;
+    private string _phoneStorageIp = "";
+    private int _phoneStoragePort;
+    private string _phoneStorageToken = "";
+    private string _phoneRoot = "Camera";
+    private string _phonePath = "";
+    private string _phoneSearch = "";
+    private string _phoneViewMode = "List";
+    private List<PhoneFileViewModel> _phoneItems = [];
     private readonly System.Windows.Threading.DispatcherTimer _recTimer;
     private readonly System.Windows.Threading.DispatcherTimer _clipboardTimer;
+    private readonly System.Windows.Threading.DispatcherTimer _fileBatchTimer;
+    private int _fileBatchCount;
     private string _lastClipboardHash = "";
     private DateTimeOffset _recStartedUtc;
     private string _lastScreenshotDir = "";
@@ -44,7 +71,7 @@ public partial class MainWindow : Window
             EcdsaP256Verifier.Instance,
             new WindowsInputInjector(),
             captureService: _captureService);
-        _wsServer = new MovoDeskWebSocketServer(_hostIdentity, _sessionManager);
+        _wsServer = new MovoDeskWebSocketServer(_hostIdentity, _sessionManager, ShellThumbnailProvider.GetThumbnailJpeg);
         _mdns = new MdnsServiceAdvertiser();
         _bleServer = new BleGattServer(_hostIdentity, _deviceStore, _sessionManager);
         _bleServer.StatusChanged += s => Dispatcher.Invoke(() => BleStatusText.Text = s);
@@ -55,9 +82,14 @@ public partial class MainWindow : Window
                 WindowState = WindowState.Normal;
                 Activate();
             }),
+            onDisconnect: () => Dispatcher.Invoke(() =>
+            {
+                _ = DisconnectPhoneAsync();
+            }),
             onExit: () => Dispatcher.Invoke(() =>
             {
                 _isExplicitExit = true;
+                _ = DisconnectPhoneAsync();
                 Close();
             }));
 
@@ -70,9 +102,79 @@ public partial class MainWindow : Window
         };
         _clipboardTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1200) };
         _clipboardTimer.Tick += OnClipboardPollTick;
+        _fileBatchTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        _fileBatchTimer.Tick += (_, _) =>
+        {
+            _fileBatchTimer.Stop();
+            _fileBatchCount = 0;
+        };
         _sessionManager.SnapshotChanged += OnSnapshotChanged;
         _sessionManager.PairingApprovalRequested += OnPairingApprovalRequested;
         _sessionManager.CursorStyleChanged += style => Dispatcher.Invoke(() => ApplyCursorStyleFromRemote(style));
+        _sessionManager.MirrorFrameReceived += frame => Dispatcher.Invoke(() =>
+        {
+            if (_mirrorWindow is null || !_mirrorWindow.IsLoaded)
+            {
+                _mirrorWindow = new PhoneMirrorWindow();
+                _mirrorWindow.Closed += (_, _) => _mirrorWindow = null;
+                _mirrorWindow.Show();
+            }
+            _mirrorWindow.UpdateFrame(frame);
+        });
+        _sessionManager.CameraFrameReceived += frame => Dispatcher.Invoke(() =>
+        {
+            _lastCameraJpeg = frame;
+            _vcamBridge.PublishJpegFrame(frame);
+            try
+            {
+                using var ms = new MemoryStream(frame);
+                var bmp = new BitmapImage();
+                bmp.BeginInit();
+                bmp.CacheOption = BitmapCacheOption.OnLoad;
+                bmp.StreamSource = ms;
+                bmp.EndInit();
+                bmp.Freeze();
+                CameraPreviewImage.Source = bmp;
+                CameraPlaceholderText.Visibility = Visibility.Collapsed;
+            }
+            catch { }
+            if (_cameraWindow is { IsLoaded: true })
+            {
+                _cameraWindow.UpdateFrame(frame);
+            }
+        });
+        _sessionManager.CameraAudioReceived += pcm => _audioPlayer.WritePcm(pcm);
+        _audioPlayer.LevelChanged += lvl => Dispatcher.BeginInvoke(() => MicLevelBar.Value = lvl);
+        PopulateAudioOutputDevices();
+        UpdateVcamStatusUi();
+        _sessionManager.CameraStatusReceived += (active, lens, torchOn, micMuted, err) => Dispatcher.Invoke(() =>
+        {
+            _cameraActive = active;
+            CameraStartStopBtn.Content = active ? "Stop Camera" : "Start Camera";
+            CameraTorchBtn.Content = torchOn ? "Torch: ON" : "Toggle Torch";
+            CameraMicBtn.Content = micMuted ? "Unmute Mic" : "Mute Mic";
+            CameraStatusText.Text = !string.IsNullOrWhiteSpace(err)
+                ? $"Camera error: {err}"
+                : active
+                    ? $"Live ({lens} lens) • Torch {(torchOn ? "ON" : "OFF")} • Mic {(micMuted ? "Muted" : "Active")}"
+                    : $"Stopped ({lens} lens)";
+            if (!active)
+            {
+                CameraPlaceholderText.Visibility = Visibility.Visible;
+            }
+        });
+        _sessionManager.PhoneStorageStatusReceived += (granted, ip, port, tok) => Dispatcher.Invoke(() =>
+        {
+            _phoneStorageGranted = granted;
+            _phoneStorageIp = ip;
+            _phoneStoragePort = port;
+            _phoneStorageToken = tok;
+            UpdatePhoneAccessUi();
+            if (granted && !string.IsNullOrWhiteSpace(ip) && port > 0)
+            {
+                _ = LoadPhoneDirectoryAsync(_phoneRoot, _phonePath);
+            }
+        });
         _sessionManager.ScreenshotSaved += (fileName, dir) => Dispatcher.Invoke(() =>
         {
             _lastScreenshotDir = dir;
@@ -125,16 +227,24 @@ public partial class MainWindow : Window
         _sessionManager.ClipboardImageReceived += pngBytes => _ = _sessionManager.ClipboardImageWriter(pngBytes);
         _sessionManager.FileReceived += (name, path, bytes) => Dispatcher.Invoke(() =>
         {
-            FileReceivedText.Text = $"Received file: {name} ({bytes / 1024.0:F1} KB) → Downloads\\MovoDesk\\";
+            _fileBatchCount++;
+            _fileBatchTimer.Stop();
+            _fileBatchTimer.Start();
+            FileReceivedText.Text = _fileBatchCount > 1
+                ? $"Received {_fileBatchCount} files in Downloads\\MovoDesk\\ (latest: {name})"
+                : $"Received file: {name} ({bytes / 1024.0:F1} KB) → Downloads\\MovoDesk\\{FileOrganizer.Categorize(name)}\\";
             FileReceivedBanner.Visibility = Visibility.Visible;
-            _tray.UpdateTooltip($"MovoDesk: Saved {name}");
+            _tray.UpdateTooltip(_fileBatchCount > 1
+                ? $"MovoDesk: Received {_fileBatchCount} files"
+                : $"MovoDesk: Saved {name}");
+            RefreshFilesHub();
         });
         _sessionManager.CaptureConsentNeeded += kind => Dispatcher.Invoke(() =>
         {
             Show();
             WindowState = WindowState.Normal;
             Activate();
-            ConsentExpander.IsExpanded = true;
+            ShowPage("Settings");
             ConsentHighlightText.Text = $"Your phone requested {kind}. Enable the checkbox below to allow it.";
             ConsentHighlightBanner.Visibility = Visibility.Visible;
             ConsentCardBorder.BorderThickness = new Thickness(1.5);
@@ -150,8 +260,23 @@ public partial class MainWindow : Window
         FirewallCmdBox.Text = FirewallStatusHelper.GetFirewallCommandHint(MovoDeskWebSocketServer.DefaultPort);
 
         RefreshDeviceList();
+        SourceInitialized += (_, _) => SetTitleBarDarkMode(dark: true);
         Closing += OnWindowClosing;
         Closed += OnWindowClosed;
+    }
+
+    private void SetTitleBarDarkMode(bool dark)
+    {
+        try
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != IntPtr.Zero)
+            {
+                int useDark = dark ? 1 : 0;
+                DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref useDark, sizeof(int));
+            }
+        }
+        catch { }
     }
 
     private async void OnToggleServerClick(object sender, RoutedEventArgs e)
@@ -219,12 +344,18 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnCursorStyleSelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    private void OnCursorStyleButtonClick(object sender, RoutedEventArgs e)
     {
-        if (_cursorOverlay is null) return;
-        if (CursorStyleCombo.SelectedItem is System.Windows.Controls.ComboBoxItem { Tag: string style })
+        CursorStylePopup.IsOpen = !CursorStylePopup.IsOpen;
+    }
+
+    private void OnCursorStyleOptionClick(object sender, RoutedEventArgs e)
+    {
+        CursorStylePopup.IsOpen = false;
+        if (sender is System.Windows.Controls.Button { Tag: string style, Content: string label })
         {
-            _cursorOverlay.ApplyStyle(style);
+            CursorStyleBtn.Content = $"{label}  ▾";
+            _cursorOverlay?.ApplyStyle(style);
         }
     }
 
@@ -237,22 +368,22 @@ public partial class MainWindow : Window
         };
         if (dlg.ShowDialog() == true && _cursorOverlay.ApplyCustomPng(dlg.FileName))
         {
-            CursorStyleCombo.SelectedIndex = 4; // Custom Local PNG
+            CursorStyleBtn.Content = "Custom Local PNG  ▾";
         }
     }
 
     private void ApplyCursorStyleFromRemote(string style)
     {
         _cursorOverlay.ApplyStyle(style);
-        for (int i = 0; i < CursorStyleCombo.Items.Count; i++)
+        string label = style.ToLowerInvariant() switch
         {
-            if (CursorStyleCombo.Items[i] is System.Windows.Controls.ComboBoxItem item &&
-                string.Equals(item.Tag as string, style, StringComparison.OrdinalIgnoreCase))
-            {
-                CursorStyleCombo.SelectedIndex = i;
-                break;
-            }
-        }
+            "aero" => "Aero Pointer (PNG)",
+            "crosshair" => "Crosshair Reticle (PNG)",
+            "dot" => "Presenter Dot (PNG)",
+            "custom" => "Custom Local PNG",
+            _ => "System Default"
+        };
+        CursorStyleBtn.Content = $"{label}  ▾";
     }
 
     private void OnAutostartToggled(object sender, RoutedEventArgs e)
@@ -276,6 +407,7 @@ public partial class MainWindow : Window
         _sessionManager.CaptureConsent.AllowScreenRecording = AllowRecordingCheckBox.IsChecked == true;
         _sessionManager.CaptureConsent.AllowScreenPreview = AllowPreviewCheckBox.IsChecked == true;
         _sessionManager.CaptureConsent.AllowClipboardSync = AllowClipboardSyncCheckBox.IsChecked == true;
+        _sessionManager.CaptureConsent.AllowFileBrowsing = AllowFileBrowsingCheckBox.IsChecked == true;
         if (_sessionManager.CaptureConsent.AllowClipboardSync)
         {
             _clipboardTimer.Start();
@@ -294,6 +426,8 @@ public partial class MainWindow : Window
         RecDescText.Text = _sessionManager.CaptureConsent.AllowScreenRecording ? "Active — saves frames to Videos\\MovoDesk" : "Off — saves frames to Videos\\MovoDesk";
         PrevDot.Fill = _sessionManager.CaptureConsent.AllowScreenPreview ? activeBrush : offBrush;
         PrevDescText.Text = _sessionManager.CaptureConsent.AllowScreenPreview ? "Active — streaming ~10 FPS JPEG on request" : "Off — ~10 FPS JPEG preview on phone";
+        BrowseDot.Fill = _sessionManager.CaptureConsent.AllowFileBrowsing ? activeBrush : offBrush;
+        BrowseDescText.Text = _sessionManager.CaptureConsent.AllowFileBrowsing ? "Active — Browse & stream Downloads/Media to phone" : "Off — phone cannot browse PC folders";
         if (!_sessionManager.CaptureConsent.AllowScreenRecording && _captureService.IsRecording)
         {
             _captureService.StopRecording();
@@ -520,6 +654,826 @@ public partial class MainWindow : Window
         });
     }
 
+    private string _activeFileCategory = "All";
+    private string _activeFileSort = "Date";
+    private string _activeFileView = "List";
+    private string _activeFileQuery = "";
+
+    private void OnFileSearchChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
+    {
+        _activeFileQuery = FileSearchBox?.Text?.Trim() ?? "";
+        if (IsLoaded) RefreshFilesHub();
+    }
+
+    private void OnSortPillClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button { Tag: string sort })
+        {
+            _activeFileSort = sort;
+            var active = (Style)FindResource("AccentButton");
+            var ghost = (Style)FindResource("GhostButton");
+            SortDateBtn.Style = sort == "Date" ? active : ghost;
+            SortNameBtn.Style = sort == "Name" ? active : ghost;
+            SortSizeBtn.Style = sort == "Size" ? active : ghost;
+            if (IsLoaded) RefreshFilesHub();
+        }
+    }
+
+    private void OnFileViewModeClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button { Tag: string mode })
+        {
+            _activeFileView = mode;
+            ReceivedFilesGridScroll.Visibility = mode == "Grid" ? Visibility.Visible : Visibility.Collapsed;
+            ReceivedFilesListBox.Visibility = mode == "List" ? Visibility.Visible : Visibility.Collapsed;
+            ViewGridBtn.Style = (Style)FindResource(mode == "Grid" ? "AccentButton" : "GhostButton");
+            ViewListBtn.Style = (Style)FindResource(mode == "List" ? "AccentButton" : "GhostButton");
+        }
+    }
+
+    private sealed record ReceivedFileViewModel(
+        string Name,
+        string RelativePath,
+        string Category,
+        string SizeText,
+        string DateText,
+        string Badge,
+        ImageSource? Thumbnail);
+
+    private void ShowPage(string page)
+    {
+        OverviewPanel.Visibility = page == "Overview" ? Visibility.Visible : Visibility.Collapsed;
+        FilesHubCard.Visibility = page == "Files" ? Visibility.Visible : Visibility.Collapsed;
+        BrowsePhonePanel.Visibility = page == "BrowsePhone" ? Visibility.Visible : Visibility.Collapsed;
+        CameraPanel.Visibility = page == "Camera" ? Visibility.Visible : Visibility.Collapsed;
+        SettingsPanel.Visibility = page == "Settings" ? Visibility.Visible : Visibility.Collapsed;
+
+        var active = (Style)FindResource("NavButtonActive");
+        var normal = (Style)FindResource("NavButton");
+        NavOverviewBtn.Style = page == "Overview" ? active : normal;
+        NavFilesBtn.Style = page == "Files" ? active : normal;
+        NavBrowsePhoneBtn.Style = page == "BrowsePhone" ? active : normal;
+        NavCameraBtn.Style = page == "Camera" ? active : normal;
+        NavSettingsBtn.Style = page == "Settings" ? active : normal;
+    }
+
+    private void OnOpenPhoneMirrorClick(object sender, RoutedEventArgs e)
+    {
+        if (_mirrorWindow is null || !_mirrorWindow.IsLoaded)
+        {
+            _mirrorWindow = new PhoneMirrorWindow();
+            _mirrorWindow.Closed += (_, _) => _mirrorWindow = null;
+            _mirrorWindow.Show();
+        }
+        else
+        {
+            _mirrorWindow.Activate();
+        }
+    }
+
+    private void OnNavOverviewClick(object sender, RoutedEventArgs e) => ShowPage("Overview");
+
+    private void OnNavFilesClick(object sender, RoutedEventArgs e)
+    {
+        ShowPage("Files");
+        RefreshFilesHub();
+    }
+
+    private void OnNavBrowsePhoneClick(object sender, RoutedEventArgs e)
+    {
+        ShowPage("BrowsePhone");
+        _ = _sessionManager.SendCommandToActiveSessionAsync("phone.storage.query", new { });
+        UpdatePhoneAccessUi();
+        if (_phoneStorageGranted && !string.IsNullOrWhiteSpace(_phoneStorageIp) && _phoneStoragePort > 0)
+            _ = LoadPhoneDirectoryAsync(_phoneRoot, _phonePath);
+    }
+
+    private void OnNavCameraClick(object sender, RoutedEventArgs e) => ShowPage("Camera");
+
+    private void OnNavSettingsClick(object sender, RoutedEventArgs e) => ShowPage("Settings");
+
+    // ------------------------------------------------------------------
+    // REAL PHONE CAMERA (CameraX over authenticated LAN)
+    // ------------------------------------------------------------------
+    private void OnCameraResButtonClick(object sender, RoutedEventArgs e)
+        => CameraResPopup.IsOpen = !CameraResPopup.IsOpen;
+
+    private void OnCameraResOptionClick(object sender, RoutedEventArgs e)
+    {
+        CameraResPopup.IsOpen = false;
+        if (sender is System.Windows.Controls.Button { Tag: string tag, Content: string label })
+        {
+            var parts = tag.Split('|');
+            if (parts.Length == 2)
+            {
+                _selectedCameraRes = parts[0];
+                if (int.TryParse(parts[1], out int f)) _selectedCameraFps = f;
+            }
+            CameraResBtn.Content = $"{label}  ▾";
+        }
+    }
+
+    private async void OnCameraStartStopClick(object sender, RoutedEventArgs e)
+    {
+        if (!_cameraActive)
+        {
+            CameraStatusText.Text = "Requesting phone camera...";
+            await _sessionManager.SendCommandToActiveSessionAsync("camera.start", new { lens = "back", resolution = _selectedCameraRes, fps = _selectedCameraFps });
+        }
+        else
+        {
+            await _sessionManager.SendCommandToActiveSessionAsync("camera.stop", new { });
+        }
+    }
+
+    private async void OnCameraSwitchLensClick(object sender, RoutedEventArgs e)
+        => await _sessionManager.SendCommandToActiveSessionAsync("camera.switch_lens", new { });
+
+    private async void OnCameraToggleTorchClick(object sender, RoutedEventArgs e)
+        => await _sessionManager.SendCommandToActiveSessionAsync("camera.toggle_torch", new { });
+
+    private async void OnCameraMuteMicClick(object sender, RoutedEventArgs e)
+    {
+        _audioPlayer.Muted = !_audioPlayer.Muted;
+        CameraMicBtn.Content = _audioPlayer.Muted ? "Unmute Mic" : "Mute Mic";
+        await _sessionManager.SendCommandToActiveSessionAsync("camera.mute_mic", new { });
+    }
+
+    private void PopulateAudioOutputDevices()
+    {
+        var devices = _audioPlayer.GetOutputDevices();
+        AudioOutputItemsPanel.Children.Clear();
+        int autoIdx = 0;
+        bool hasVb = false;
+        var rowStyle = (Style)FindResource("PickerRowButton");
+        for (int i = 0; i < devices.Count; i++)
+        {
+            var d = devices[i];
+            if (d.IsVbCable)
+            {
+                autoIdx = i;
+                hasVb = true;
+            }
+            var label = d.IsVbCable ? $"★ {d.Name} (Meeting Mic)" : d.Name;
+            var btn = new System.Windows.Controls.Button
+            {
+                Content = label,
+                Tag = d.DeviceNumber,
+                Style = rowStyle
+            };
+            btn.Click += OnAudioOutputOptionClick;
+            AudioOutputItemsPanel.Children.Add(btn);
+        }
+        VbCableBanner.Visibility = hasVb ? Visibility.Collapsed : Visibility.Visible;
+        if (devices.Count > 0)
+        {
+            var sel = devices[autoIdx];
+            AudioOutputBtn.Content = sel.IsVbCable ? $"★ {sel.Name}  ▾" : $"{sel.Name}  ▾";
+            _audioPlayer.SelectDevice(sel.DeviceNumber);
+        }
+        else
+        {
+            AudioOutputBtn.Content = "No audio output  ▾";
+        }
+    }
+
+    private void OnAudioOutputButtonClick(object sender, RoutedEventArgs e)
+        => AudioOutputPopup.IsOpen = !AudioOutputPopup.IsOpen;
+
+    private void OnAudioOutputOptionClick(object sender, RoutedEventArgs e)
+    {
+        AudioOutputPopup.IsOpen = false;
+        if (sender is System.Windows.Controls.Button { Tag: int devNum, Content: string label })
+        {
+            _audioPlayer.SelectDevice(devNum);
+            AudioOutputBtn.Content = $"{label}  ▾";
+        }
+    }
+
+    private void OnMicGainChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_audioPlayer is not null) _audioPlayer.Gain = e.NewValue;
+    }
+
+    private void OnDownloadVbCableClick(object sender, RoutedEventArgs e)
+    {
+        try { Process.Start(new ProcessStartInfo("https://vb-audio.com/Cable/") { UseShellExecute = true }); }
+        catch { }
+    }
+
+    private void OnRefreshAudioDevicesClick(object sender, RoutedEventArgs e) => PopulateAudioOutputDevices();
+
+    private void UpdateVcamStatusUi()
+    {
+        if (VirtualCamBridge.IsInstalled)
+        {
+            VcamStatusText.Text = "Virtual Camera: Active (Registered system-wide)";
+            EnableVcamBtn.Content = "Re-register Virtual Camera";
+        }
+        else if (VirtualCamBridge.IsNativeDllBundled)
+        {
+            VcamStatusText.Text = "Virtual Camera: Ready to register (Admin required)";
+            EnableVcamBtn.Content = "Enable Virtual Camera (Admin)";
+        }
+        else
+        {
+            VcamStatusText.Text = "Virtual Camera: Not Registered (native DLL requires VS C++ Build Tools)";
+            EnableVcamBtn.Content = "Enable Virtual Camera (Admin)";
+        }
+    }
+
+    private void OnInstallVcamClick(object sender, RoutedEventArgs e)
+    {
+        var (ok, msg) = VirtualCamBridge.InstallVirtualCamera();
+        VcamStatusText.Text = ok ? "Virtual Camera: Active" : msg;
+        if (!ok)
+        {
+            System.Windows.MessageBox.Show(msg, "MovoDesk Virtual Camera", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+    }
+
+    private void OnUninstallVcamClick(object sender, RoutedEventArgs e)
+    {
+        var (_, msg) = VirtualCamBridge.UninstallVirtualCamera();
+        UpdateVcamStatusUi();
+        VcamStatusText.Text = msg;
+    }
+
+    private async Task DisconnectPhoneAsync()
+    {
+        try
+        {
+            await _sessionManager.DisconnectActiveSessionAsync();
+            _cameraActive = false;
+            CameraStartStopBtn.Content = "Start Camera";
+            CameraPlaceholderText.Visibility = Visibility.Visible;
+            SessionStatusText.Text = "Idle — No device";
+            _tray.UpdateTooltip("MovoDesk: Disconnected");
+        }
+        catch { }
+    }
+
+    private async void OnDisconnectPhoneClick(object sender, RoutedEventArgs e) => await DisconnectPhoneAsync();
+
+    private void OnQuitAppClick(object sender, RoutedEventArgs e)
+    {
+        _isExplicitExit = true;
+        _ = DisconnectPhoneAsync();
+        Close();
+    }
+
+    private void OnCameraSnapshotClick(object sender, RoutedEventArgs e)
+    {
+        if (_lastCameraJpeg is not { Length: > 0 })
+        {
+            CameraStatusText.Text = "No camera frame available yet.";
+            return;
+        }
+        try
+        {
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "MovoDesk");
+            Directory.CreateDirectory(dir);
+            string file = Path.Combine(dir, $"PhoneCam_{DateTime.Now:yyyyMMdd_HHmmss}.jpg");
+            File.WriteAllBytes(file, _lastCameraJpeg);
+            CameraStatusText.Text = $"Saved snapshot: {Path.GetFileName(file)}";
+        }
+        catch (Exception ex)
+        {
+            CameraStatusText.Text = $"Snapshot failed: {ex.Message}";
+        }
+    }
+
+    private void OnCameraPopOutClick(object sender, RoutedEventArgs e)
+    {
+        if (_cameraWindow is null || !_cameraWindow.IsLoaded)
+        {
+            _cameraWindow = new PhoneCameraWindow();
+            _cameraWindow.Closed += (_, _) => _cameraWindow = null;
+            _cameraWindow.Show();
+            if (_lastCameraJpeg is { Length: > 0 })
+                _cameraWindow.UpdateFrame(_lastCameraJpeg);
+        }
+        else
+        {
+            _cameraWindow.Activate();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // REAL TWO-WAY PHONE STORAGE BROWSER
+    // ------------------------------------------------------------------
+    private sealed class PhoneFileViewModel : INotifyPropertyChanged
+    {
+        private ImageSource? _thumbnail;
+        public required string Name { get; init; }
+        public required string RelativePath { get; init; }
+        public required bool IsDirectory { get; init; }
+        public required string Category { get; init; }
+        public required string SizeText { get; init; }
+        public required string DateText { get; init; }
+        public required string Badge { get; init; }
+        public ImageSource? Thumbnail
+        {
+            get => _thumbnail;
+            set { _thumbnail = value; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Thumbnail))); }
+        }
+        public event PropertyChangedEventHandler? PropertyChanged;
+    }
+
+    private void UpdatePhoneAccessUi()
+    {
+        bool ready = _phoneStorageGranted && !string.IsNullOrWhiteSpace(_phoneStorageIp) && _phoneStoragePort > 0;
+        PhoneAccessBanner.Visibility = ready ? Visibility.Collapsed : Visibility.Visible;
+        PhonePermRequestBtn.Visibility = ready ? Visibility.Collapsed : Visibility.Visible;
+        PhoneBrowseToolbar.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
+        PhoneFolderTabs.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
+        PhoneFilesDataGrid.Visibility = ready && _phoneViewMode == "List" ? Visibility.Visible : Visibility.Collapsed;
+        PhoneFilesGridScroll.Visibility = ready && _phoneViewMode == "Grid" ? Visibility.Visible : Visibility.Collapsed;
+        if (!ready)
+        {
+            PhoneBrowseStatusText.Text = _phoneStoragePort == 0
+                ? "Connect your phone via Wi-Fi, then click Request Access on Phone."
+                : "All Files Access is OFF on your phone. Click Request Access on Phone.";
+        }
+    }
+
+    private async void OnRequestPhoneStorageClick(object sender, RoutedEventArgs e)
+    {
+        PhoneBrowseStatusText.Text = "Opening All Files Access screen on your phone...";
+        await _sessionManager.SendCommandToActiveSessionAsync("phone.storage.request_permission", new { });
+    }
+
+    private async void OnRefreshPhoneFilesClick(object sender, RoutedEventArgs e)
+    {
+        await _sessionManager.SendCommandToActiveSessionAsync("phone.storage.query", new { });
+        if (_phoneStorageGranted && !string.IsNullOrWhiteSpace(_phoneStorageIp) && _phoneStoragePort > 0)
+            await LoadPhoneDirectoryAsync(_phoneRoot, _phonePath);
+    }
+
+    private async void OnPhoneRootTabClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button { Tag: string root })
+        {
+            _phoneRoot = root;
+            _phonePath = "";
+            foreach (var child in PhoneFolderTabs.Children)
+            {
+                if (child is System.Windows.Controls.Button btn && btn.Tag is string t)
+                    btn.Style = (Style)FindResource(t == root ? "AccentButton" : "GhostButton");
+            }
+            await LoadPhoneDirectoryAsync(_phoneRoot, _phonePath);
+        }
+    }
+
+    private async void OnPhoneUpClick(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(_phonePath)) return;
+        int idx = _phonePath.TrimEnd('/').LastIndexOf('/');
+        _phonePath = idx >= 0 ? _phonePath[..idx] : "";
+        await LoadPhoneDirectoryAsync(_phoneRoot, _phonePath);
+    }
+
+    private void OnPhoneSearchChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
+    {
+        _phoneSearch = PhoneSearchBox.Text.Trim();
+        ApplyPhoneFilter();
+    }
+
+    private void OnPhoneViewModeClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button { Tag: string mode })
+        {
+            _phoneViewMode = mode;
+            PhoneViewDetailsBtn.Style = (Style)FindResource(mode == "List" ? "AccentButton" : "GhostButton");
+            PhoneViewGalleryBtn.Style = (Style)FindResource(mode == "Grid" ? "AccentButton" : "GhostButton");
+            UpdatePhoneAccessUi();
+        }
+    }
+
+    private async Task LoadPhoneDirectoryAsync(string root, string path)
+    {
+        if (string.IsNullOrWhiteSpace(_phoneStorageIp) || _phoneStoragePort <= 0) return;
+        PhoneBreadcrumbText.Text = string.IsNullOrEmpty(path) ? $"/{root}" : $"/{root}/{path}";
+        try
+        {
+            string url = $"http://{_phoneStorageIp}:{_phoneStoragePort}/api/phone/list?root={Uri.EscapeDataString(root)}&path={Uri.EscapeDataString(path)}&token={Uri.EscapeDataString(_phoneStorageToken)}";
+            string json = await _phoneHttp.GetStringAsync(url);
+            using var doc = JsonDocument.Parse(json);
+            var list = new List<PhoneFileViewModel>();
+            if (doc.RootElement.TryGetProperty("entries", out var entries) && entries.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var el in entries.EnumerateArray())
+                {
+                    bool isDir = el.TryGetProperty("isDirectory", out var dEl) && dEl.ValueKind == JsonValueKind.True;
+                    long sz = el.TryGetProperty("sizeBytes", out var sEl) && sEl.TryGetInt64(out long sv) ? sv : 0;
+                    long modMs = el.TryGetProperty("modifiedMs", out var mEl) && mEl.TryGetInt64(out long mv) ? mv : 0;
+                    string cat = el.TryGetProperty("category", out var cEl) ? (cEl.GetString() ?? "Other") : "Other";
+                    string name = el.TryGetProperty("name", out var nEl) ? (nEl.GetString() ?? "") : "";
+                    string rel = el.TryGetProperty("relativePath", out var rEl) ? (rEl.GetString() ?? "") : "";
+                    string badge = cat switch
+                    {
+                        "Folder" => "DIR",
+                        "Videos" => "VID",
+                        "Photos" => "IMG",
+                        "Audio" => "AUD",
+                        "APKs" => "APK",
+                        "Docs" => "DOC",
+                        "Archives" => "ZIP",
+                        _ => "FILE"
+                    };
+                    string dateText = modMs > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(modMs).LocalDateTime.ToString("MMM d, HH:mm") : "—";
+                    list.Add(new PhoneFileViewModel
+                    {
+                        Name = name,
+                        RelativePath = rel,
+                        IsDirectory = isDir,
+                        Category = cat,
+                        SizeText = isDir ? "Folder" : FileOrganizer.FormatBytes(sz),
+                        DateText = dateText,
+                        Badge = badge
+                    });
+                }
+            }
+            _phoneItems = list;
+            PhoneBrowseStatusText.Text = $"/{root}{(string.IsNullOrEmpty(path) ? "" : "/" + path)} • {list.Count} item(s)";
+            ApplyPhoneFilter();
+
+            // Fetch real thumbnails asynchronously for photos & videos
+            foreach (var vm in list.Where(i => i.Category is "Photos" or "Videos").Take(60))
+            {
+                _ = LoadPhoneThumbAsync(vm, root);
+            }
+        }
+        catch (Exception ex)
+        {
+            PhoneBrowseStatusText.Text = $"Phone browse error: {ex.Message}";
+        }
+    }
+
+    private void ApplyPhoneFilter()
+    {
+        var filtered = string.IsNullOrWhiteSpace(_phoneSearch)
+            ? _phoneItems
+            : _phoneItems.Where(i => i.Name.Contains(_phoneSearch, StringComparison.OrdinalIgnoreCase)).ToList();
+        PhoneFilesDataGrid.ItemsSource = filtered;
+        PhoneFilesGrid.ItemsSource = filtered;
+    }
+
+    private async Task LoadPhoneThumbAsync(PhoneFileViewModel vm, string root)
+    {
+        try
+        {
+            string url = $"http://{_phoneStorageIp}:{_phoneStoragePort}/api/phone/thumb?root={Uri.EscapeDataString(root)}&path={Uri.EscapeDataString(vm.RelativePath)}&token={Uri.EscapeDataString(_phoneStorageToken)}&size=240";
+            byte[] bytes = await _phoneHttp.GetByteArrayAsync(url);
+            if (bytes.Length == 0) return;
+            using var ms = new MemoryStream(bytes);
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.StreamSource = ms;
+            bmp.EndInit();
+            bmp.Freeze();
+            Dispatcher.Invoke(() => vm.Thumbnail = bmp);
+        }
+        catch { }
+    }
+
+    private void OpenPhoneEntry(PhoneFileViewModel vm)
+    {
+        if (vm.IsDirectory)
+        {
+            _phonePath = vm.RelativePath;
+            _ = LoadPhoneDirectoryAsync(_phoneRoot, _phonePath);
+            return;
+        }
+        string url = $"http://{_phoneStorageIp}:{_phoneStoragePort}/api/phone/stream?root={Uri.EscapeDataString(_phoneRoot)}&path={Uri.EscapeDataString(vm.RelativePath)}&token={Uri.EscapeDataString(_phoneStorageToken)}";
+        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
+        catch (Exception ex) { PhoneBrowseStatusText.Text = $"Open error: {ex.Message}"; }
+    }
+
+    private async Task DownloadPhoneEntryAsync(PhoneFileViewModel vm)
+    {
+        if (vm.IsDirectory) return;
+        try
+        {
+            string url = $"http://{_phoneStorageIp}:{_phoneStoragePort}/api/phone/stream?root={Uri.EscapeDataString(_phoneRoot)}&path={Uri.EscapeDataString(vm.RelativePath)}&token={Uri.EscapeDataString(_phoneStorageToken)}";
+            string destDir = Path.Combine(FileOrganizer.GetReceivedRoot(), FileOrganizer.Categorize(vm.Name));
+            Directory.CreateDirectory(destDir);
+            string dest = Path.Combine(destDir, vm.Name);
+            using var resp = await _phoneHttp.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
+            resp.EnsureSuccessStatusCode();
+            await using var src = await resp.Content.ReadAsStreamAsync();
+            await using var dst = File.Create(dest);
+            await src.CopyToAsync(dst);
+            PhoneBrowseStatusText.Text = $"Downloaded {vm.Name} → Downloads\\MovoDesk\\{FileOrganizer.Categorize(vm.Name)}\\";
+            RefreshFilesHub();
+        }
+        catch (Exception ex)
+        {
+            PhoneBrowseStatusText.Text = $"Download error: {ex.Message}";
+        }
+    }
+
+    private void OnPhoneRowDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (PhoneFilesDataGrid.SelectedItem is PhoneFileViewModel vm) OpenPhoneEntry(vm);
+    }
+
+    private void OnPhoneContextOpenClick(object sender, RoutedEventArgs e)
+    {
+        if (PhoneFilesDataGrid.SelectedItem is PhoneFileViewModel vm) OpenPhoneEntry(vm);
+    }
+
+    private void OnPhoneContextDownloadClick(object sender, RoutedEventArgs e)
+    {
+        if (PhoneFilesDataGrid.SelectedItem is PhoneFileViewModel vm) _ = DownloadPhoneEntryAsync(vm);
+    }
+
+    private void OnPhoneTileMouseDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (e.ClickCount == 2 && sender is FrameworkElement { Tag: string rel })
+        {
+            var vm = _phoneItems.FirstOrDefault(i => i.RelativePath == rel);
+            if (vm is not null) OpenPhoneEntry(vm);
+        }
+    }
+
+    private void OnPhoneTileOpenClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.MenuItem { Tag: string rel })
+        {
+            var vm = _phoneItems.FirstOrDefault(i => i.RelativePath == rel);
+            if (vm is not null) OpenPhoneEntry(vm);
+        }
+    }
+
+    private void OnPhoneTileDownloadClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.MenuItem { Tag: string rel })
+        {
+            var vm = _phoneItems.FirstOrDefault(i => i.RelativePath == rel);
+            if (vm is not null) _ = DownloadPhoneEntryAsync(vm);
+        }
+    }
+
+    private void OnFileCategoryFilterClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button { Tag: string cat })
+        {
+            _activeFileCategory = cat;
+            RefreshFilesHub();
+        }
+    }
+
+    private void OnThemePillClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button { Tag: string theme })
+        {
+            var active = (Style)FindResource("AccentButton");
+            var ghost = (Style)FindResource("GhostButton");
+            ThemeTealBtn.Style = theme == "TealDark" ? active : ghost;
+            ThemeOledBtn.Style = theme == "SlateOled" ? active : ghost;
+            ThemeLightBtn.Style = theme == "CleanLight" ? active : ghost;
+            ApplyTheme(theme);
+            try
+            {
+                string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MovoDesk");
+                Directory.CreateDirectory(dir);
+                File.WriteAllText(Path.Combine(dir, "theme.txt"), theme);
+            }
+            catch { }
+        }
+    }
+
+    private void ApplyTheme(string theme)
+    {
+        bool isLight = theme == "CleanLight";
+        SetTitleBarDarkMode(!isLight);
+        var res = System.Windows.Application.Current.Resources;
+        var conv = new BrushConverter();
+        SolidColorBrush B(string hex) => (SolidColorBrush)conv.ConvertFromString(hex)!;
+
+        if (isLight)
+        {
+            res["BgBrush"] = B("#F2F6F6");
+            res["SidebarBrush"] = B("#E8EFEF");
+            res["SurfaceBrush"] = B("#FFFFFF");
+            res["SurfaceAltBrush"] = B("#E3ECEC");
+            res["BorderHairline"] = B("#260B1F21");
+            res["TextPrimaryBrush"] = B("#0B1F21");
+            res["TextMutedBrush"] = B("#476266");
+            res["AccentBrush"] = B("#059690");
+            res["AccentTextBrush"] = B("#FFFFFF");
+            res["HoverBrush"] = B("#D5E5E5");
+        }
+        else if (theme == "SlateOled")
+        {
+            res["BgBrush"] = B("#050709");
+            res["SidebarBrush"] = B("#090C10");
+            res["SurfaceBrush"] = B("#0F141A");
+            res["SurfaceAltBrush"] = B("#161D26");
+            res["BorderHairline"] = B("#269CEAEF");
+            res["TextPrimaryBrush"] = B("#E6FFFC");
+            res["TextMutedBrush"] = B("#8FA3B0");
+            res["AccentBrush"] = B("#07BEB8");
+            res["AccentTextBrush"] = B("#041213");
+            res["HoverBrush"] = B("#1D2631");
+        }
+        else
+        {
+            res["BgBrush"] = B("#071314");
+            res["SidebarBrush"] = B("#0A181A");
+            res["SurfaceBrush"] = B("#0E2022");
+            res["SurfaceAltBrush"] = B("#132B2E");
+            res["BorderHairline"] = B("#289CEAEF");
+            res["TextPrimaryBrush"] = B("#E6FFFC");
+            res["TextMutedBrush"] = B("#7DBAC0");
+            res["AccentBrush"] = B("#07BEB8");
+            res["AccentTextBrush"] = B("#041213");
+            res["HoverBrush"] = B("#18383C");
+        }
+    }
+
+    private void OnRefreshFilesHubClick(object sender, RoutedEventArgs e) => RefreshFilesHub();
+
+    private void OnOrganizeExistingFilesClick(object sender, RoutedEventArgs e)
+    {
+        int moved = FileOrganizer.OrganizeExistingRootFiles();
+        RefreshFilesHub();
+        FilesHubSummaryText.Text = moved > 0
+            ? $"Organized {moved} loose file(s) into category subfolders."
+            : "All files are already organized into subfolders.";
+    }
+
+    private void OnOpenReceivedFolderClick(object sender, RoutedEventArgs e)
+    {
+        string dir = FileOrganizer.GetReceivedRoot();
+        Process.Start(new ProcessStartInfo("explorer.exe", dir) { UseShellExecute = true });
+    }
+
+    private void OpenByRelativePath(string rel)
+    {
+        if (FileOrganizer.TryResolveSafePath(FileOrganizer.GetReceivedRoot(), rel, out string full))
+        {
+            if (!File.Exists(full))
+            {
+                FilesHubSummaryText.Text = $"File not found: {rel}";
+                return;
+            }
+            try
+            {
+                Process.Start(new ProcessStartInfo(full) { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                System.Windows.MessageBox.Show($"Could not open {Path.GetFileName(full)}: {ex.Message}", "MovoDesk", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+    }
+
+    private void RevealByRelativePath(string rel)
+    {
+        if (FileOrganizer.TryResolveSafePath(FileOrganizer.GetReceivedRoot(), rel, out string full) && File.Exists(full))
+        {
+            Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{full}\"") { UseShellExecute = true });
+        }
+    }
+
+    private void DeleteByRelativePath(string rel)
+    {
+        if (FileOrganizer.TryResolveSafePath(FileOrganizer.GetReceivedRoot(), rel, out string full) && File.Exists(full))
+        {
+            var res = System.Windows.MessageBox.Show($"Delete {Path.GetFileName(full)}?", "Delete Received File", MessageBoxButton.YesNo, MessageBoxImage.Question);
+            if (res == MessageBoxResult.Yes)
+            {
+                File.Delete(full);
+                RefreshFilesHub();
+            }
+        }
+    }
+
+    private void OnFileSelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        SelectionActionBar.Visibility = ReceivedFilesListBox.SelectedItem is ReceivedFileViewModel
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+    }
+
+    private void OnFileRowDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (ReceivedFilesListBox.SelectedItem is ReceivedFileViewModel vm)
+            OpenByRelativePath(vm.RelativePath);
+    }
+
+    private void OnSelectedOpenClick(object sender, RoutedEventArgs e)
+    {
+        if (ReceivedFilesListBox.SelectedItem is ReceivedFileViewModel vm)
+            OpenByRelativePath(vm.RelativePath);
+    }
+
+    private void OnSelectedRevealClick(object sender, RoutedEventArgs e)
+    {
+        if (ReceivedFilesListBox.SelectedItem is ReceivedFileViewModel vm)
+            RevealByRelativePath(vm.RelativePath);
+    }
+
+    private void OnSelectedDeleteClick(object sender, RoutedEventArgs e)
+    {
+        if (ReceivedFilesListBox.SelectedItem is ReceivedFileViewModel vm)
+            DeleteByRelativePath(vm.RelativePath);
+    }
+
+    private void OnGalleryTileMouseDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (e.ClickCount == 2 && sender is FrameworkElement { Tag: string rel })
+            OpenByRelativePath(rel);
+    }
+
+    private void OnTileContextOpenClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.MenuItem { Tag: string rel })
+            OpenByRelativePath(rel);
+    }
+
+    private void OnTileContextRevealClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.MenuItem { Tag: string rel })
+            RevealByRelativePath(rel);
+    }
+
+    private void OnTileContextDeleteClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.MenuItem { Tag: string rel })
+            DeleteByRelativePath(rel);
+    }
+
+    private static ImageSource? TryLoadPhotoThumbnail(string fullPath, string category)
+    {
+        if (category != "Photos") return null;
+        try
+        {
+            string ext = Path.GetExtension(fullPath).ToLowerInvariant();
+            if (ext is not (".jpg" or ".jpeg" or ".png" or ".bmp" or ".gif" or ".webp")) return null;
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.UriSource = new Uri(fullPath);
+            bmp.DecodePixelWidth = 240;
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.EndInit();
+            bmp.Freeze();
+            return bmp;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private void RefreshFilesHub()
+    {
+        string root = FileOrganizer.GetReceivedRoot();
+        var raw = FileOrganizer.ListReceivedFiles(_activeFileCategory);
+        IEnumerable<SharedFileEntry> query = string.IsNullOrWhiteSpace(_activeFileQuery)
+            ? raw
+            : raw.Where(f => f.Name.Contains(_activeFileQuery, StringComparison.OrdinalIgnoreCase));
+        query = _activeFileSort switch
+        {
+            "Name" => query.OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase),
+            "Size" => query.OrderByDescending(f => f.SizeBytes),
+            "Type" => query.OrderBy(f => f.Category).ThenBy(f => f.Name, StringComparer.OrdinalIgnoreCase),
+            _ => query.OrderByDescending(f => f.LastModifiedUtc)
+        };
+        var files = query.ToList();
+        long totalBytes = files.Sum(f => f.SizeBytes);
+        FilesHubSummaryText.Text = $"{_activeFileCategory}: {files.Count} file(s) • {FileOrganizer.FormatBytes(totalBytes)} in Downloads\\MovoDesk\\";
+        var vms = files
+            .Select(f =>
+            {
+                string full = Path.Combine(root, f.RelativePath.Replace('/', Path.DirectorySeparatorChar));
+                string badge = f.Category switch
+                {
+                    "Videos" => "VID",
+                    "APKs" => "APK",
+                    "Docs" => "DOC",
+                    "Audio" => "AUD",
+                    "Archives" => "ZIP",
+                    "Photos" => "IMG",
+                    _ => "FILE"
+                };
+                return new ReceivedFileViewModel(
+                    f.Name,
+                    f.RelativePath,
+                    f.Category,
+                    FileOrganizer.FormatBytes(f.SizeBytes),
+                    $"{f.LastModifiedUtc.ToLocalTime():MMM d, HH:mm}",
+                    badge,
+                    TryLoadPhotoThumbnail(full, f.Category));
+            })
+            .ToList();
+        ReceivedFilesListBox.ItemsSource = vms;
+        ReceivedFilesGrid.ItemsSource = vms;
+    }
+
     private void RefreshDeviceList()
     {
         DevicesListBox.ItemsSource = null;
@@ -592,6 +1546,11 @@ public partial class MainWindow : Window
         _clipboardTimer.Stop();
         _recTimer.Stop();
         _cursorOverlay.Close();
+        _mirrorWindow?.Close();
+        _cameraWindow?.Close();
+        _audioPlayer.Dispose();
+        _vcamBridge.Dispose();
+        _phoneHttp.Dispose();
         _recordingIndicator?.Close();
         _bleServer.Dispose();
         _captureService.Dispose();

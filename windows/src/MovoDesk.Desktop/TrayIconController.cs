@@ -6,18 +6,20 @@ namespace MovoDesk.Desktop;
 
 /// <summary>
 /// Isolated WinForms NotifyIcon wrapper loading the embedded MovoDesk icon.
+/// Menu: Open MovoDesk | Disconnect Phone | Quit MovoDesk
 /// </summary>
 internal sealed class TrayIconController : IDisposable
 {
     private readonly NotifyIcon _notifyIcon;
     private readonly Icon? _customIcon;
 
-    public TrayIconController(Action onShow, Action onExit)
+    public TrayIconController(Action onShow, Action onDisconnect, Action onExit)
     {
         var menu = new ContextMenuStrip();
-        menu.Items.Add("Show MovoDesk", null, (_, _) => onShow());
+        menu.Items.Add("Open MovoDesk", null, (_, _) => onShow());
+        menu.Items.Add("Disconnect Phone", null, (_, _) => onDisconnect());
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Exit", null, (_, _) => onExit());
+        menu.Items.Add("Quit MovoDesk", null, (_, _) => onExit());
 
         _customIcon = LoadEmbeddedIcon();
         _notifyIcon = new NotifyIcon
@@ -38,22 +40,15 @@ internal sealed class TrayIconController : IDisposable
                 new Uri("pack://application:,,,/Assets/movodesk.ico", UriKind.Absolute));
             if (sri?.Stream is Stream s)
             {
-                using (s)
-                {
-                    return new Icon(s);
-                }
+                using (s) return new Icon(s);
             }
         }
-        catch
-        {
-            // Fall back to system icon if resource load fails.
-        }
+        catch { }
         return null;
     }
 
     public void UpdateTooltip(string status)
     {
-        // NotifyIcon.Text enforces a 63-character limit on Windows.
         _notifyIcon.Text = status.Length > 63 ? status[..63] : status;
     }
 

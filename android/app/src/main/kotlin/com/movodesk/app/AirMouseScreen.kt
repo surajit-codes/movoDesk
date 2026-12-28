@@ -23,6 +23,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -41,6 +42,46 @@ import com.movodesk.protocol.MouseButtonAction
 import com.movodesk.protocol.MouseButtonCode
 import kotlinx.coroutines.withTimeoutOrNull
 
+internal fun openOverlaySettings(context: android.content.Context) {
+    val pkg = context.packageName
+    val args = android.os.Bundle().apply {
+        putString(":settings:fragment_args_key", pkg)
+    }
+    try {
+        val intent = android.content.Intent(
+            android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            android.net.Uri.parse("package:$pkg")
+        ).apply {
+            putExtra(":settings:fragment_args_key", pkg)
+            putExtra(":settings:show_fragment_args", args)
+            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        android.widget.Toast.makeText(
+            context,
+            "Select MovoDesk and turn ON Allow display over other apps",
+            android.widget.Toast.LENGTH_LONG
+        ).show()
+    } catch (_: Exception) {
+        try {
+            val fallback = android.content.Intent(
+                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                android.net.Uri.parse("package:$pkg")
+            ).apply {
+                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(fallback)
+            android.widget.Toast.makeText(
+                context,
+                "Open Display over other apps and turn it ON",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+        } catch (_: Exception) {
+            android.widget.Toast.makeText(context, "Could not open Overlay Settings", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+}
+
 /**
  * Full-screen Air Mouse surface with:
  * - Prominent top ON / OFF toggle pill + glowing active status ring
@@ -58,7 +99,9 @@ fun AirMouseScreen(
     scrollSpeed: Float,
     onToggleAirMouse: () -> Unit,
     onRecenter: () -> Unit,
-    onCalibrateBias: () -> Unit
+    onCalibrateBias: () -> Unit,
+    floatingBubbleEnabled: Boolean = false,
+    onToggleFloatingBubble: (Boolean) -> Unit = {}
 ) {
     val haptics = LocalHapticFeedback.current
     val scrollCoalescer = remember { ScrollDeltaCoalescer() }
@@ -285,31 +328,78 @@ fun AirMouseScreen(
             }
         }
 
-        // Minimal bottom dock: Recenter & Calibrate (portrait only; inline at top in landscape)
+        // Minimal bottom dock: Recenter, Calibrate & Turn On Overlay (portrait only)
         if (!isLandscape) {
-            Row(
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            val overlayOn = android.provider.Settings.canDrawOverlays(ctx)
+            Column(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
                     .padding(start = 12.dp, end = 54.dp, bottom = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedButton(
-                    modifier = Modifier.weight(1f).height(46.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    onClick = {
-                        onRecenter()
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                if (!overlayOn) {
+                    androidx.compose.material3.Button(
+                        modifier = Modifier.fillMaxWidth().height(46.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        onClick = { openOverlaySettings(ctx) }
+                    ) {
+                        Text("Turn On Overlay (for Floating Bubble)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }
-                ) { Text("Recenter", fontSize = 13.sp) }
-                OutlinedButton(
-                    modifier = Modifier.weight(1f).height(46.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    onClick = {
-                        onCalibrateBias()
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                } else {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column {
+                                Text("Floating Bubble", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                                Text(
+                                    if (floatingBubbleEnabled) "Showing L / R / Drag / Clip overlay" else "Off — tap to show click bubble",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = floatingBubbleEnabled,
+                                onCheckedChange = { enable ->
+                                    onToggleFloatingBubble(enable)
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                            )
+                        }
                     }
-                ) { Text("Calibrate", fontSize = 13.sp) }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        modifier = Modifier.weight(1f).height(46.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        onClick = {
+                            onRecenter()
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                    ) { Text("Recenter", fontSize = 13.sp) }
+                    OutlinedButton(
+                        modifier = Modifier.weight(1f).height(46.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        onClick = {
+                            onCalibrateBias()
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        }
+                    ) { Text("Calibrate", fontSize = 13.sp) }
+                }
             }
         }
     }

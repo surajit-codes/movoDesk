@@ -40,6 +40,34 @@ public sealed class SessionManager
     public event Action<PairingApprovalRequest>? PairingApprovalRequested;
     public event Action<string>? CursorStyleChanged;
     public event Action<string, string, long>? FileReceived;
+    public event Action<byte[]>? MirrorFrameReceived;
+    public event Action<byte[]>? CameraFrameReceived;
+    public event Action<byte[]>? CameraAudioReceived;
+    public event Action<bool, string, bool, bool, string?>? CameraStatusReceived;
+    public event Action<bool, string, int, string>? PhoneStorageStatusReceived;
+
+    public void NotifyMirrorFrame(byte[] jpegBytes) => MirrorFrameReceived?.Invoke(jpegBytes);
+    public void NotifyCameraFrame(byte[] jpegBytes) => CameraFrameReceived?.Invoke(jpegBytes);
+    public void NotifyCameraAudio(byte[] pcmBytes) => CameraAudioReceived?.Invoke(pcmBytes);
+
+    public async Task DisconnectActiveSessionAsync(CancellationToken ct = default)
+    {
+        string? sid;
+        lock (_lock) sid = _activeAuthenticatedSessionId;
+        if (sid is null) return;
+        await CleanupSessionAsync(sid, "HOST_DISCONNECTED", ct);
+    }
+
+    public async Task SendCommandToActiveSessionAsync(string type, object payload, CancellationToken ct = default)
+    {
+        SessionContext? ctx;
+        lock (_lock)
+        {
+            if (_activeAuthenticatedSessionId is null || !_sessions.TryGetValue(_activeAuthenticatedSessionId, out ctx))
+                return;
+        }
+        await SendEnvelopeAsync(ctx, type, null, payload, ct);
+    }
     public event Action<string>? CaptureConsentNeeded;
     public event Action<string, string>? ScreenshotSaved;
     public event Action<string>? LaunchUrlRequested;
@@ -238,6 +266,30 @@ public sealed class SessionManager
                 break;
             case "file.upload_init":
                 await HandleFileUploadInitAsync(ctx, env, ct);
+                break;
+            case "files.browse_pc":
+                await HandleBrowsePcAsync(ctx, env, ct);
+                break;
+            case "phone.storage.status":
+                if (ctx.State == SessionState.Authenticated)
+                {
+                    bool granted = env.Payload.TryGetProperty("granted", out var gEl) && gEl.ValueKind == JsonValueKind.True;
+                    string ip = env.Payload.TryGetProperty("ip", out var ipEl) ? (ipEl.GetString() ?? "") : "";
+                    int port = env.Payload.TryGetProperty("port", out var pEl) && pEl.TryGetInt32(out int pVal) ? pVal : 0;
+                    string tok = env.Payload.TryGetProperty("token", out var tEl) ? (tEl.GetString() ?? "") : "";
+                    PhoneStorageStatusReceived?.Invoke(granted, ip, port, tok);
+                }
+                break;
+            case "camera.status":
+                if (ctx.State == SessionState.Authenticated)
+                {
+                    bool active = env.Payload.TryGetProperty("active", out var aEl) && aEl.ValueKind == JsonValueKind.True;
+                    string lens = env.Payload.TryGetProperty("lens", out var lEl) ? (lEl.GetString() ?? "back") : "back";
+                    bool torch = env.Payload.TryGetProperty("torchOn", out var torEl) && torEl.ValueKind == JsonValueKind.True;
+                    bool muted = env.Payload.TryGetProperty("micMuted", out var mEl) && mEl.ValueKind == JsonValueKind.True;
+                    string? err = env.Payload.TryGetProperty("error", out var eEl) && eEl.ValueKind == JsonValueKind.String ? eEl.GetString() : null;
+                    CameraStatusReceived?.Invoke(active, lens, torch, muted, err);
+                }
                 break;
             case "clipboard.text":
                 await HandleClipboardTextAsync(ctx, env, ct);
@@ -1073,6 +1125,72 @@ public sealed class SessionManager
         sanitizedFileName = "";
         maxBytes = 0;
         return false;
+    }
+
+    private string? _activeBrowseToken;
+    private string? _activeBrowseSessionId;
+    private DateTimeOffset _activeBrowseExpiryUtc;
+
+    public string IssueBrowseToken(string sessionId)
+    {
+        lock (_lock)
+        {
+            if (_activeBrowseToken is not null &&
+                _activeBrowseSessionId == sessionId &&
+                _clock.UtcNow < _activeBrowseExpiryUtc)
+            {
+                return _activeBrowseToken;
+            }
+            _activeBrowseToken = CryptoTranscripts.ToBase64Url(RandomNumberGenerator.GetBytes(24));
+            _activeBrowseSessionId = sessionId;
+            _activeBrowseExpiryUtc = _clock.UtcNow.AddMinutes(30);
+            return _activeBrowseToken;
+        }
+    }
+
+    public bool ValidateBrowseToken(string token)
+    {
+        if (string.IsNullOrWhiteSpace(token)) return false;
+        lock (_lock)
+        {
+            return _activeBrowseToken is not null &&
+                   _activeAuthenticatedSessionId == _activeBrowseSessionId &&
+                   _clock.UtcNow < _activeBrowseExpiryUtc &&
+                   string.Equals(_activeBrowseToken, token, StringComparison.Ordinal);
+        }
+    }
+
+    private async Task HandleBrowsePcAsync(SessionContext ctx, ControlEnvelope env, CancellationToken ct)
+    {
+        if (ctx.State != SessionState.Authenticated)
+        {
+            await SendErrorAsync(ctx.SessionId, "UNAUTHENTICATED", "File browsing requires authentication.", fatal: true, ct);
+            await CleanupSessionAsync(ctx.SessionId, "UNAUTHENTICATED", ct);
+            return;
+        }
+        if (!CaptureConsent.AllowFileBrowsing)
+        {
+            await SendErrorAsync(ctx.SessionId, "CAPABILITY_UNSUPPORTED", "File browsing is turned off on Windows.", fatal: false, ct);
+            return;
+        }
+        string root = env.Payload.TryGetProperty("root", out var rEl) ? rEl.GetString() ?? "Downloads" : "Downloads";
+        string path = env.Payload.TryGetProperty("path", out var pEl) ? pEl.GetString() ?? "" : "";
+        var entries = FileOrganizer.ListDirectory(root, path);
+        string browseToken = IssueBrowseToken(ctx.SessionId);
+        await SendEnvelopeAsync(ctx, "files.pc_listing", env.Id, new
+        {
+            root,
+            path,
+            browseToken,
+            entries = entries.Select(e => new
+            {
+                name = e.Name,
+                relativePath = e.RelativePath,
+                isDirectory = e.IsDirectory,
+                sizeBytes = e.SizeBytes,
+                category = e.Category
+            })
+        }, ct);
     }
 
     public void NotifyFileReceived(string fileName, string savedPath, long bytes)

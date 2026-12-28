@@ -68,8 +68,28 @@ class MovoDeskSessionClient(
     private val _previewFrame = MutableStateFlow<ByteArray?>(null)
     val previewFrame: StateFlow<ByteArray?> = _previewFrame.asStateFlow()
 
+    data class PcFileEntry(
+        val name: String,
+        val relativePath: String,
+        val isDirectory: Boolean,
+        val sizeBytes: Long,
+        val category: String
+    )
+
+    data class PcFilesListing(
+        val root: String = "Downloads",
+        val path: String = "",
+        val browseToken: String? = null,
+        val entries: List<PcFileEntry> = emptyList()
+    )
+
+    private val _pcFiles = MutableStateFlow(PcFilesListing())
+    val pcFiles: StateFlow<PcFilesListing> = _pcFiles.asStateFlow()
+
     var onRemoteClipboardText: ((String) -> Unit)? = null
     var onRemoteClipboardImagePng: ((ByteArray) -> Unit)? = null
+    var onCameraCommand: ((command: String, lens: String, resolution: String, fps: Int) -> Unit)? = null
+    var onPhoneStorageCommand: ((command: String) -> Unit)? = null
     var onClipboardAck: ((String) -> Unit)? = null
     var onClipboardResult: ((com.movodesk.domain.ClipboardResult) -> Unit)? = null
     private var pendingClipboardPng: ByteArray? = null
@@ -80,12 +100,30 @@ class MovoDeskSessionClient(
     private val observedCertSha256 = AtomicReference<ByteArray?>(null)
     private var activeHttpClient: OkHttpClient? = null
     private var pendingUpload: PendingUpload? = null
+    private val uploadQueue = ArrayDeque<PendingUpload>()
+    private val uploadLock = Any()
+    private var batchTotal = 0
+    private var batchIndex = 0
+    private var batchSucceeded = 0
+    private val batchFailedNames = mutableListOf<String>()
+    @Volatile
+    private var queueCancelled = false
+    @Volatile
+    private var activeUploadCall: okhttp3.Call? = null
+
+    data class UploadQueueItem(
+        val fileName: String,
+        val contentType: String,
+        val sizeBytes: Long,
+        val openStream: () -> InputStream?
+    )
 
     private data class PendingUpload(
         val fileName: String,
         val contentType: String,
         val sizeBytes: Long,
-        val openStream: () -> InputStream?
+        val openStream: () -> InputStream?,
+        val isClipboardImage: Boolean = false
     )
 
     private var webSocket: WebSocket? = null
@@ -254,31 +292,248 @@ class MovoDeskSessionClient(
         _snapshot.value = _snapshot.value.copy(isPreviewActive = false)
     }
 
+    fun browsePc(root: String = "Downloads", path: String = "") {
+        if (_snapshot.value.state != SessionState.AUTHENTICATED) return
+        if (!com.movodesk.domain.FileOrganizer.isSafeRelativePath(path)) return
+        sendControl("files.browse_pc", buildJsonObject {
+            put("root", root)
+            put("path", path)
+        })
+    }
+
+    fun buildPcStreamUrl(root: String, relativePath: String): String? {
+        val tok = _pcFiles.value.browseToken ?: return null
+        if (activeEndpoint.isBlank()) return null
+        val encRoot = java.net.URLEncoder.encode(root, "UTF-8")
+        val encPath = java.net.URLEncoder.encode(relativePath, "UTF-8")
+        val encTok = java.net.URLEncoder.encode(tok, "UTF-8")
+        return "https://$activeEndpoint/api/v1/files/stream?root=$encRoot&path=$encPath&token=$encTok"
+    }
+
+    /**
+     * Fetches a ~320px JPEG thumbnail from Windows using the pinned TLS OkHttpClient.
+     */
+    fun fetchPcThumbnailBytes(root: String, relativePath: String, size: Int = 320): ByteArray? {
+        val client = activeHttpClient ?: return null
+        val tok = _pcFiles.value.browseToken ?: return null
+        if (activeEndpoint.isBlank() || _snapshot.value.state != SessionState.AUTHENTICATED) return null
+        val encRoot = java.net.URLEncoder.encode(root, "UTF-8")
+        val encPath = java.net.URLEncoder.encode(relativePath, "UTF-8")
+        val encTok = java.net.URLEncoder.encode(tok, "UTF-8")
+        val req = Request.Builder()
+            .url("https://$activeEndpoint/api/v1/files/thumb?root=$encRoot&path=$encPath&token=$encTok&size=$size")
+            .get()
+            .build()
+        return try {
+            client.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) resp.body?.bytes() else null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun uploadMirrorFrame(jpegBytes: ByteArray) {
+        val client = activeHttpClient ?: return
+        val tok = _pcFiles.value.browseToken ?: return
+        if (activeEndpoint.isBlank() || _snapshot.value.state != SessionState.AUTHENTICATED) return
+        val body = object : RequestBody() {
+            override fun contentType() = "image/jpeg".toMediaTypeOrNull()
+            override fun contentLength() = jpegBytes.size.toLong()
+            override fun writeTo(sink: BufferedSink) {
+                sink.write(jpegBytes)
+            }
+        }
+        val req = Request.Builder()
+            .url("https://$activeEndpoint/api/v1/mirror?token=$tok")
+            .put(body)
+            .build()
+        try {
+            client.newCall(req).execute().use { /* fire-and-forget latest frame */ }
+        } catch (_: Exception) { }
+    }
+
+    fun uploadCameraFrame(jpegBytes: ByteArray) {
+        val client = activeHttpClient ?: return
+        val tok = _pcFiles.value.browseToken ?: return
+        if (activeEndpoint.isBlank() || _snapshot.value.state != SessionState.AUTHENTICATED) return
+        val body = object : RequestBody() {
+            override fun contentType() = "image/jpeg".toMediaTypeOrNull()
+            override fun contentLength() = jpegBytes.size.toLong()
+            override fun writeTo(sink: BufferedSink) {
+                sink.write(jpegBytes)
+            }
+        }
+        val req = Request.Builder()
+            .url("https://$activeEndpoint/api/v1/camera/frame?token=$tok")
+            .put(body)
+            .build()
+        try {
+            client.newCall(req).execute().use { /* fire-and-forget latest frame */ }
+        } catch (_: Exception) { }
+    }
+
+    fun uploadCameraAudioChunk(pcmBytes: ByteArray) {
+        val client = activeHttpClient ?: return
+        val tok = _pcFiles.value.browseToken ?: return
+        if (activeEndpoint.isBlank() || _snapshot.value.state != SessionState.AUTHENTICATED) return
+        val body = object : RequestBody() {
+            override fun contentType() = "application/octet-stream".toMediaTypeOrNull()
+            override fun contentLength() = pcmBytes.size.toLong()
+            override fun writeTo(sink: BufferedSink) {
+                sink.write(pcmBytes)
+            }
+        }
+        val req = Request.Builder()
+            .url("https://$activeEndpoint/api/v1/camera/audio?token=$tok")
+            .put(body)
+            .build()
+        try {
+            client.newCall(req).execute().use { /* low-latency latest PCM chunk */ }
+        } catch (_: Exception) { }
+    }
+
+    fun sendCameraStatus(active: Boolean, lens: String, torchOn: Boolean, micMuted: Boolean, error: String?) {
+        if (_snapshot.value.state != SessionState.AUTHENTICATED) return
+        sendControl(
+            "camera.status",
+            buildJsonObject {
+                put("active", active)
+                put("lens", lens)
+                put("torchOn", torchOn)
+                put("micMuted", micMuted)
+                if (error != null) put("error", error)
+            }
+        )
+    }
+
+    fun sendPhoneStorageStatus(granted: Boolean, ip: String, port: Int, token: String) {
+        if (_snapshot.value.state != SessionState.AUTHENTICATED) return
+        sendControl(
+            "phone.storage.status",
+            buildJsonObject {
+                put("granted", granted)
+                put("ip", ip)
+                put("port", port)
+                put("token", token)
+            }
+        )
+    }
+
     fun queueFileUpload(
         fileName: String,
         contentType: String,
         sizeBytes: Long,
         openStream: () -> InputStream?
     ) {
+        queueMultipleFileUploads(listOf(UploadQueueItem(fileName, contentType, sizeBytes, openStream)))
+    }
+
+    /**
+     * Queues one or more selected files and streams them sequentially (one active HTTPS stream at a time)
+     * to prevent corrupting frames or spiking RAM.
+     */
+    fun queueMultipleFileUploads(items: List<UploadQueueItem>) {
         if (_snapshot.value.state != SessionState.AUTHENTICATED) {
             _snapshot.value = _snapshot.value.copy(fileTransferStatus = "Connect to Windows PC first.")
             return
         }
-        if (sizeBytes <= 0L || sizeBytes > 10L * 1024L * 1024L * 1024L) {
-            _snapshot.value = _snapshot.value.copy(fileTransferStatus = "File must be between 1 B and 10 GB.")
+        val valid = mutableListOf<PendingUpload>()
+        val skipped = mutableListOf<String>()
+        for (item in items) {
+            if (item.sizeBytes in 1L..(10L * 1024L * 1024L * 1024L)) {
+                valid.add(PendingUpload(item.fileName, item.contentType, item.sizeBytes, item.openStream))
+            } else {
+                skipped.add(item.fileName)
+            }
+        }
+        if (valid.isEmpty()) {
+            _snapshot.value = _snapshot.value.copy(
+                fileTransferStatus = if (skipped.isNotEmpty())
+                    "Skipped invalid file(s): must be 1 B to 10 GB."
+                else
+                    "No files selected."
+            )
             return
         }
-        pendingUpload = PendingUpload(fileName, contentType, sizeBytes, openStream)
+
+        val startNow: Boolean
+        synchronized(uploadLock) {
+            queueCancelled = false
+            val idle = pendingUpload == null && activeUploadCall == null && uploadQueue.isEmpty()
+            if (idle) {
+                batchTotal = valid.size
+                batchIndex = 0
+                batchSucceeded = 0
+                batchFailedNames.clear()
+                batchFailedNames.addAll(skipped)
+                if (skipped.isNotEmpty()) batchTotal += skipped.size
+            } else {
+                batchTotal += valid.size + skipped.size
+                batchFailedNames.addAll(skipped)
+            }
+            uploadQueue.addAll(valid)
+            startNow = idle
+        }
+        if (startNow) {
+            dispatchNextUpload()
+        }
+    }
+
+    fun cancelUploadQueue() {
+        synchronized(uploadLock) {
+            queueCancelled = true
+            uploadQueue.clear()
+            pendingUpload = null
+        }
+        activeUploadCall?.cancel()
+        activeUploadCall = null
         _snapshot.value = _snapshot.value.copy(
-            fileTransferStatus = "Preparing upload: $fileName...",
+            fileTransferStatus = "Upload queue cancelled.",
+            uploadProgress = null
+        )
+    }
+
+    private fun dispatchNextUpload() {
+        val next: PendingUpload
+        val idx: Int
+        val total: Int
+        synchronized(uploadLock) {
+            if (queueCancelled) return
+            val polled = uploadQueue.removeFirstOrNull()
+            if (polled == null) {
+                val summary = when {
+                    batchTotal <= 1 && batchSucceeded == 1 && batchFailedNames.isEmpty() ->
+                        "Sent file to Downloads\\MovoDesk\\"
+                    batchFailedNames.isEmpty() ->
+                        "Sent $batchSucceeded files to Downloads\\MovoDesk\\"
+                    else ->
+                        "Sent $batchSucceeded of $batchTotal files (${batchFailedNames.size} failed: ${batchFailedNames.take(2).joinToString(", ")})"
+                }
+                _snapshot.value = _snapshot.value.copy(
+                    fileTransferStatus = summary,
+                    uploadProgress = null
+                )
+                return
+            }
+            next = polled
+            pendingUpload = next
+            batchIndex++
+            idx = batchIndex
+            total = batchTotal
+        }
+
+        val label = if (total > 1) "($idx of $total)" else ""
+        _snapshot.value = _snapshot.value.copy(
+            fileTransferStatus = "Preparing ${next.fileName} $label...".trim(),
             uploadProgress = 0f
         )
         sendControl(
             "file.upload_init",
             buildJsonObject {
-                put("fileName", fileName)
-                put("sizeBytes", sizeBytes)
-                put("contentType", contentType)
+                put("fileName", next.fileName)
+                put("sizeBytes", next.sizeBytes)
+                put("contentType", next.contentType)
             }
         )
     }
@@ -529,12 +784,41 @@ class MovoDeskSessionClient(
                 )
             }
 
+            "camera.start", "camera.stop", "camera.switch_lens", "camera.toggle_torch", "camera.mute_mic" -> {
+                val lens = env.payload["lens"]?.jsonPrimitive?.content ?: "back"
+                val res = env.payload["resolution"]?.jsonPrimitive?.content ?: "720p"
+                val fps = env.payload["fps"]?.jsonPrimitive?.content?.toIntOrNull() ?: 15
+                onCameraCommand?.invoke(env.type, lens, res, fps)
+            }
+
+            "phone.storage.request_permission", "phone.storage.query" -> {
+                onPhoneStorageCommand?.invoke(env.type)
+            }
+
             "file.upload_ready" -> {
                 val token = env.payload["uploadToken"]?.jsonPrimitive?.content ?: return
                 val path = env.payload["path"]?.jsonPrimitive?.content ?: "/api/v1/files"
                 val upload = pendingUpload ?: return
                 pendingUpload = null
                 performHttpsUpload(upload, token, path)
+            }
+
+            "files.pc_listing" -> {
+                val root = env.payload["root"]?.jsonPrimitive?.content ?: "Downloads"
+                val path = env.payload["path"]?.jsonPrimitive?.content ?: ""
+                val token = env.payload["browseToken"]?.jsonPrimitive?.content
+                val arr = env.payload["entries"] as? kotlinx.serialization.json.JsonArray
+                val list = arr?.mapNotNull { el ->
+                    val obj = el as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
+                    PcFileEntry(
+                        name = obj["name"]?.jsonPrimitive?.content ?: return@mapNotNull null,
+                        relativePath = obj["relativePath"]?.jsonPrimitive?.content ?: "",
+                        isDirectory = obj["isDirectory"]?.jsonPrimitive?.content?.toBoolean() ?: false,
+                        sizeBytes = obj["sizeBytes"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L,
+                        category = obj["category"]?.jsonPrimitive?.content ?: "Other"
+                    )
+                } ?: emptyList()
+                _pcFiles.value = PcFilesListing(root, path, token, list)
             }
 
             "clipboard.text" -> {
@@ -576,7 +860,7 @@ class MovoDeskSessionClient(
                 val png = pendingClipboardPng ?: return
                 pendingClipboardPng = null
                 performHttpsUpload(
-                    PendingUpload("clipboard.png", "image/png", png.size.toLong()) { png.inputStream() },
+                    PendingUpload("clipboard.png", "image/png", png.size.toLong(), { png.inputStream() }, isClipboardImage = true),
                     token,
                     path
                 )
@@ -614,7 +898,9 @@ class MovoDeskSessionClient(
     private fun performHttpsUpload(upload: PendingUpload, token: String, path: String) {
         val client = activeHttpClient ?: return
         val endpoint = activeEndpoint
+        val (curIdx, curTotal) = synchronized(uploadLock) { batchIndex to batchTotal }
         scope.launch {
+            var succeeded = false
             try {
                 val mediaType = upload.contentType.toMediaTypeOrNull() ?: "application/octet-stream".toMediaTypeOrNull()
                 val body = object : RequestBody() {
@@ -627,6 +913,9 @@ class MovoDeskSessionClient(
                             var sent = 0L
                             var lastReport = 0L
                             while (true) {
+                                if (queueCancelled && !upload.isClipboardImage) {
+                                    throw java.io.IOException("Cancelled")
+                                }
                                 val read = input.read(buf)
                                 if (read <= 0) break
                                 sink.write(buf, 0, read)
@@ -634,7 +923,15 @@ class MovoDeskSessionClient(
                                 if (sent - lastReport >= 128 * 1024 || sent == upload.sizeBytes) {
                                     lastReport = sent
                                     val frac = (sent.toFloat() / upload.sizeBytes.toFloat()).coerceIn(0f, 1f)
-                                    _snapshot.value = _snapshot.value.copy(uploadProgress = frac)
+                                    val pct = (frac * 100f).toInt()
+                                    val counter = if (!upload.isClipboardImage && curTotal > 1) " ($curIdx of $curTotal)" else ""
+                                    _snapshot.value = _snapshot.value.copy(
+                                        fileTransferStatus = if (upload.isClipboardImage)
+                                            _snapshot.value.fileTransferStatus
+                                        else
+                                            "Sending ${upload.fileName}$counter — $pct%",
+                                        uploadProgress = if (upload.isClipboardImage) _snapshot.value.uploadProgress else frac
+                                    )
                                 }
                             }
                         }
@@ -648,24 +945,37 @@ class MovoDeskSessionClient(
                     .put(body)
                     .build()
 
-                client.newCall(request).execute().use { resp ->
+                val call = client.newCall(request)
+                if (!upload.isClipboardImage) activeUploadCall = call
+                call.execute().use { resp ->
                     if (resp.isSuccessful) {
+                        succeeded = true
+                        if (upload.isClipboardImage) {
+                            _snapshot.value = _snapshot.value.copy(statusMessage = "Copied image to PC — ready to Ctrl+V")
+                        }
+                    } else if (!upload.isClipboardImage) {
                         _snapshot.value = _snapshot.value.copy(
-                            fileTransferStatus = "Sent to PC: ${upload.fileName} (Downloads\\MovoDesk\\)",
-                            uploadProgress = null
-                        )
-                    } else {
-                        _snapshot.value = _snapshot.value.copy(
-                            fileTransferStatus = "Upload failed (HTTP ${resp.code}): ${resp.message}",
-                            uploadProgress = null
+                            fileTransferStatus = "Failed ${upload.fileName} (HTTP ${resp.code}): ${resp.message}"
                         )
                     }
                 }
             } catch (ex: Exception) {
-                _snapshot.value = _snapshot.value.copy(
-                    fileTransferStatus = "Upload error: ${ex.message}",
-                    uploadProgress = null
-                )
+                if (!upload.isClipboardImage && !queueCancelled) {
+                    _snapshot.value = _snapshot.value.copy(
+                        fileTransferStatus = "Error on ${upload.fileName}: ${ex.message}"
+                    )
+                }
+            } finally {
+                if (!upload.isClipboardImage) {
+                    activeUploadCall = null
+                    synchronized(uploadLock) {
+                        if (succeeded) batchSucceeded++
+                        else if (!queueCancelled) batchFailedNames.add(upload.fileName)
+                    }
+                    if (!queueCancelled) {
+                        dispatchNextUpload()
+                    }
+                }
             }
         }
     }
@@ -728,6 +1038,7 @@ class MovoDeskSessionClient(
             .hostnameVerifier { _, _ -> true }
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
+            .pingInterval(3, TimeUnit.SECONDS)
             .build()
     }
 }

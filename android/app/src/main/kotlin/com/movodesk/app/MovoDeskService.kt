@@ -50,6 +50,9 @@ class MovoDeskService : Service() {
         const val ACTION_RECENTER = "com.movodesk.app.ACTION_RECENTER"
         const val ACTION_TOGGLE_PAUSE = "com.movodesk.app.ACTION_TOGGLE_PAUSE"
 
+        @Volatile
+        var pendingClipboardTextSender: ((String) -> Unit)? = null
+
         fun start(context: Context) {
             val intent = Intent(context, MovoDeskService::class.java)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -82,6 +85,8 @@ class MovoDeskService : Service() {
     private var airSensorReader: AirMouseSensorReader? = null
     private var mediaSession: MediaSession? = null
     private var floatingBubble: FloatingClickBubble? = null
+    private var partialWakeLock: android.os.PowerManager.WakeLock? = null
+    private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
 
     @Volatile
     private var airActive: Boolean = false
@@ -101,6 +106,7 @@ class MovoDeskService : Service() {
     private var volumeClickEnabled: Boolean = false
 
     var onHostPairedCallback: ((PairedHost) -> Unit)? = null
+    var onAirMouseStoppedByOverlay: (() -> Unit)? = null
 
     val isAirSensorAvailable: Boolean
         get() = airSensorReader?.isAvailable == true
@@ -161,6 +167,7 @@ class MovoDeskService : Service() {
 
     private fun writeTextToAndroidClipboard(text: String) {
         serviceScope.launch {
+            ClipboardHistoryStore.recordDeskCopy(text)
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return@launch
             cm.setPrimaryClip(android.content.ClipData.newPlainText("MovoDesk", text))
         }
@@ -216,7 +223,17 @@ class MovoDeskService : Service() {
             context = this,
             onLeftClick = { performBackgroundClick(MouseButtonCode.LEFT) },
             onRightClick = { performBackgroundClick(MouseButtonCode.RIGHT) },
-            onTogglePause = { airProcessor.recenter() }
+            onDragToggle = { locked -> performBackgroundDrag(locked) },
+            onPauseAirMouse = { toggleAirPause() },
+            onClose = {
+                // Closing the overlay immediately stops Air Mouse sensor loop & syncs UI toggle
+                airActive = false
+                airPausedFromNotification = true
+                airSensorReader?.stop()
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.notify(NOTIFICATION_ID, buildNotification("Air Mouse Stopped"))
+                onAirMouseStoppedByOverlay?.invoke()
+            }
         )
 
         airSensorReader = AirMouseSensorReader(this) { wx, wy, wz, dt ->
@@ -314,9 +331,39 @@ class MovoDeskService : Service() {
         lastSampleTimeMs = 0L
     }
 
+    private fun ensureLocksAcquired() {
+        if (partialWakeLock == null) {
+            val pm = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+            partialWakeLock = pm?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "MovoDesk::AirMouseWakeLock")
+                ?.apply { setReferenceCounted(false) }
+        }
+        if (partialWakeLock?.isHeld == false) {
+            try { partialWakeLock?.acquire(4 * 60 * 60 * 1000L) } catch (_: Exception) { }
+        }
+        if (wifiLock == null) {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+            @Suppress("DEPRECATION")
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = wm?.createWifiLock(mode, "MovoDesk::WifiLock")?.apply { setReferenceCounted(false) }
+        }
+        if (wifiLock?.isHeld == false) {
+            try { wifiLock?.acquire() } catch (_: Exception) { }
+        }
+    }
+
+    private fun releaseLocks() {
+        try { if (partialWakeLock?.isHeld == true) partialWakeLock?.release() } catch (_: Exception) { }
+        try { if (wifiLock?.isHeld == true) wifiLock?.release() } catch (_: Exception) { }
+    }
+
     fun setVolumeClickEnabled(enabled: Boolean) {
         volumeClickEnabled = enabled
         if (enabled) {
+            ensureLocksAcquired()
             if (mediaSession == null) {
                 val session = MediaSession(this, "MovoDeskAirMouse")
                 session.setPlaybackState(
@@ -370,6 +417,17 @@ class MovoDeskService : Service() {
         }
     }
 
+    private fun performBackgroundDrag(locked: Boolean) {
+        if (btHidController.isConnected) {
+            btHidController.sendMouseReport(if (locked) 1 else 0, 0, 0)
+        } else {
+            sessionClient.sendMouseButton(
+                MouseButtonCode.LEFT,
+                if (locked) MouseButtonAction.DOWN else MouseButtonAction.UP
+            )
+        }
+    }
+
     private fun toggleAirPause() {
         airPausedFromNotification = !airPausedFromNotification
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -380,7 +438,14 @@ class MovoDeskService : Service() {
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        shutdownAllAndStop()
+        // Keep active session, wake locks, and PC->Phone clipboard receiver alive in background
+        // until the user explicitly taps Disconnect.
+        val connected = sessionClient.snapshot.value.state == com.movodesk.domain.SessionState.AUTHENTICATED
+                || bleClient.authenticated.value
+                || btHidController.isConnected
+        if (!connected && !airActive) {
+            shutdownAllAndStop()
+        }
         super.onTaskRemoved(rootIntent)
     }
 
@@ -401,6 +466,7 @@ class MovoDeskService : Service() {
         airSensorReader?.stop()
         floatingBubble?.hide()
         setVolumeClickEnabled(false)
+        releaseLocks()
         btHidController.stop()
         bleClient.disconnect()
         sessionClient.disconnect()
@@ -436,6 +502,15 @@ class MovoDeskService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
+        val syncClipIntent = PendingIntent.getActivity(
+            this,
+            10,
+            Intent(this, ClipboardTrampolineActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .setContentTitle("MovoDesk")
@@ -443,9 +518,8 @@ class MovoDeskService : Service() {
             .setContentIntent(openIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .addAction(0, "Click", serviceActionIntent(11, ACTION_LEFT_CLICK))
-            .addAction(0, "R-Click", serviceActionIntent(12, ACTION_RIGHT_CLICK))
-            .addAction(0, "Recenter", serviceActionIntent(13, ACTION_RECENTER))
+            .addAction(0, "Sync Clip", syncClipIntent)
+            .addAction(0, "Pause Air", serviceActionIntent(13, ACTION_TOGGLE_PAUSE))
             .addAction(0, "Disconnect", serviceActionIntent(14, ACTION_DISCONNECT))
             .build()
     }

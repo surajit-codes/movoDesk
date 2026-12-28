@@ -1,6 +1,18 @@
 <Application x:Class="MovoDesk.Desktop.App"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             ThemeMode="Dark"
              StartupUri="MainWindow.xaml">
-    <Application.Resources />
+    <Application.Resources>
+        <SolidColorBrush x:Key="BgBrush" Color="#071314" />
+        <SolidColorBrush x:Key="SidebarBrush" Color="#0A181A" />
+        <SolidColorBrush x:Key="SurfaceBrush" Color="#0E2022" />
+        <SolidColorBrush x:Key="SurfaceAltBrush" Color="#132B2E" />
+        <SolidColorBrush x:Key="BorderHairline" Color="#289CEAEF" />
+        <SolidColorBrush x:Key="TextPrimaryBrush" Color="#E6FFFC" />
+        <SolidColorBrush x:Key="TextMutedBrush" Color="#7DBAC0" />
+        <SolidColorBrush x:Key="AccentBrush" Color="#07BEB8" />
+        <SolidColorBrush x:Key="AccentTextBrush" Color="#041213" />
+        <SolidColorBrush x:Key="HoverBrush" Color="#18383C" />
+    </Application.Resources>
 </Application>

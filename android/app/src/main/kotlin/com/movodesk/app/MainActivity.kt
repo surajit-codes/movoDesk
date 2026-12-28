@@ -16,6 +16,7 @@ import android.view.KeyEvent
 import android.view.Surface as AndroidSurface
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -69,6 +70,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,6 +91,11 @@ class MainActivity : ComponentActivity() {
     private var boundService by mutableStateOf<MovoDeskService?>(null)
     private var isBound = false
     private var foregroundVolumeClickActive = false
+    private var hasOverlayPermission by mutableStateOf(false)
+    private var phoneStorageServer: PhoneStorageServer? = null
+    private var phoneCameraStreamer: PhoneCameraStreamer? = null
+    private var phoneMicStreamer: PhoneMicStreamer? = null
+    private var pendingCameraStartArgs: Triple<String, String, Int>? = null
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val svc = boundService
@@ -124,6 +131,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        hasOverlayPermission = Settings.canDrawOverlays(this)
 
         MovoDeskService.start(this)
         bindService(Intent(this, MovoDeskService::class.java), connection, Context.BIND_AUTO_CREATE)
@@ -131,6 +139,10 @@ class MainActivity : ComponentActivity() {
 
         val mdns = MdnsDiscoveryClient(this)
         val prefs = getSharedPreferences("movodesk_ui_prefs", MODE_PRIVATE)
+        val storageServer = PhoneStorageServer(this).also {
+            it.start()
+            phoneStorageServer = it
+        }
 
         setContent {
             val svc = boundService
@@ -181,9 +193,149 @@ class MainActivity : ComponentActivity() {
                         foregroundVolumeClickActive = volumeClickEnabled
                     }
 
+                    var airMouseEnabled by rememberSaveable { mutableStateOf(false) }
+                    var showOverlayPrompt by rememberSaveable { mutableStateOf(false) }
+                    var showFullFilesPage by rememberSaveable { mutableStateOf(false) }
+                    var showFullMirrorPage by rememberSaveable { mutableStateOf(false) }
+                    var showClipboardHistory by rememberSaveable { mutableStateOf(false) }
+                    var showConnectionManager by rememberSaveable { mutableStateOf(false) }
+                    var micSource by rememberSaveable { mutableStateOf(prefs.getString("mic_source", "PC") ?: "PC") }
+
+                    val mirrorConsentLauncher = rememberLauncherForActivityResult(
+                        contract = ActivityResultContracts.StartActivityForResult()
+                    ) { res ->
+                        val data = res.data
+                        if (res.resultCode == RESULT_OK && data != null) {
+                            // Ensure we have a valid browse/mirror token before streaming frames
+                            svc.sessionClient.browsePc("Downloads", "")
+                            PhoneMirrorService.frameSender = { bytes ->
+                                svc.sessionClient.uploadMirrorFrame(bytes)
+                            }
+                            val intent = Intent(this@MainActivity, PhoneMirrorService::class.java).apply {
+                                action = PhoneMirrorService.ACTION_START
+                                putExtra(PhoneMirrorService.EXTRA_RESULT_CODE, res.resultCode)
+                                putExtra(PhoneMirrorService.EXTRA_RESULT_DATA, data)
+                            }
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                startForegroundService(intent)
+                            } else {
+                                startService(intent)
+                            }
+                            android.widget.Toast.makeText(this@MainActivity, "Mirroring phone screen to PC window", android.widget.Toast.LENGTH_SHORT).show()
+                        } else {
+                            android.widget.Toast.makeText(this@MainActivity, "Screen capture permission denied", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
+
+                    val speechLauncher = rememberLauncherForActivityResult(
+                        contract = ActivityResultContracts.StartActivityForResult()
+                    ) { res ->
+                        val spoken = res.data
+                            ?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)
+                            ?.firstOrNull()
+                        if (!spoken.isNullOrBlank()) {
+                            if (svc.btHidController.isConnected) {
+                                Thread { svc.btHidController.typeText(spoken) }.start()
+                            } else {
+                                svc.sessionClient.sendText(spoken)
+                            }
+                            android.widget.Toast.makeText(this@MainActivity, "Typed: $spoken", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
+
+                    val cameraStreamPermLauncher = rememberLauncherForActivityResult(
+                        contract = ActivityResultContracts.RequestMultiplePermissions()
+                    ) { perms ->
+                        val camOk = perms[Manifest.permission.CAMERA] == true
+                        val args = pendingCameraStartArgs
+                        pendingCameraStartArgs = null
+                        if (camOk && args != null) {
+                            svc.sessionClient.browsePc("Downloads", "")
+                            phoneCameraStreamer?.start(this@MainActivity, args.first, args.second, args.third)
+                            if (perms[Manifest.permission.RECORD_AUDIO] == true) {
+                                phoneMicStreamer?.start()
+                            }
+                        } else if (!camOk) {
+                            svc.sessionClient.sendCameraStatus(false, "back", false, false, "CAMERA permission denied on phone")
+                        }
+                    }
+
                     LaunchedEffect(svc) {
+                        val streamer = phoneCameraStreamer ?: PhoneCameraStreamer(
+                            context = this@MainActivity,
+                            onFrame = { bytes -> svc.sessionClient.uploadCameraFrame(bytes) },
+                            onStatusChanged = { active, lens, torchOn, micMuted, error ->
+                                svc.sessionClient.sendCameraStatus(active, lens, torchOn, micMuted, error)
+                            }
+                        ).also { phoneCameraStreamer = it }
+                        val micStreamer = phoneMicStreamer ?: PhoneMicStreamer(
+                            onPcmChunk = { pcm -> svc.sessionClient.uploadCameraAudioChunk(pcm) }
+                        ).also { phoneMicStreamer = it }
+
                         svc.onHostPairedCallback = {
                             pairedHosts = svc.hostStore.listHosts()
+                        }
+                        MovoDeskService.pendingClipboardTextSender = { text ->
+                            svc.sessionClient.sendClipboardText(text)
+                        }
+                        svc.sessionClient.onRemoteClipboardText = { text ->
+                            ClipboardHistoryStore.recordDeskCopy(text)
+                        }
+                        svc.onAirMouseStoppedByOverlay = {
+                            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                airMouseEnabled = false
+                            }
+                        }
+                        svc.sessionClient.onCameraCommand = { cmd, lens, res, fps ->
+                            runOnUiThread {
+                                when (cmd) {
+                                    "camera.start" -> {
+                                        val hasCam = checkSelfPermission(Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                                        val hasMic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                                        if (hasCam) {
+                                            svc.sessionClient.browsePc("Downloads", "")
+                                            streamer.start(this@MainActivity, lens, res, fps)
+                                            if (hasMic) micStreamer.start()
+                                        } else {
+                                            pendingCameraStartArgs = Triple(lens, res, fps)
+                                            cameraStreamPermLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+                                        }
+                                    }
+                                    "camera.stop" -> {
+                                        streamer.stop()
+                                        micStreamer.stop()
+                                    }
+                                    "camera.switch_lens" -> streamer.switchLens(this@MainActivity)
+                                    "camera.toggle_torch" -> streamer.toggleTorch()
+                                    "camera.mute_mic" -> {
+                                        streamer.toggleMicMute()
+                                        micStreamer.muted = streamer.micMuted
+                                    }
+                                }
+                            }
+                        }
+                        svc.sessionClient.onPhoneStorageCommand = { cmd ->
+                            runOnUiThread {
+                                val ss = phoneStorageServer ?: return@runOnUiThread
+                                if (cmd == "phone.storage.request_permission" && !ss.isPermissionGranted() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                    try {
+                                        startActivity(
+                                            Intent(
+                                                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                                Uri.parse("package:$packageName")
+                                            )
+                                        )
+                                    } catch (_: Exception) {
+                                        startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                                    }
+                                }
+                                svc.sessionClient.sendPhoneStorageStatus(
+                                    granted = ss.isPermissionGranted(),
+                                    ip = ss.getLanIpv4(),
+                                    port = ss.port,
+                                    token = ss.token
+                                )
+                            }
                         }
                     }
 
@@ -197,19 +349,38 @@ class MainActivity : ComponentActivity() {
                     }
 
                     val filePickerLauncher = rememberLauncherForActivityResult(
-                        contract = ActivityResultContracts.OpenDocument()
-                    ) { uri: Uri? ->
-                        if (uri != null) {
-                            val meta = queryFileMeta(uri)
-                            if (meta != null) {
-                                val (name, size, mime) = meta
-                                svc.sessionClient.queueFileUpload(
-                                    fileName = name,
-                                    contentType = mime,
-                                    sizeBytes = size,
-                                    openStream = { contentResolver.openInputStream(uri) }
-                                )
+                        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 50)
+                    ) { uris: List<Uri> ->
+                        if (uris.isNotEmpty()) {
+                            val items = uris.mapNotNull { uri ->
+                                queryFileMeta(uri)?.let { (name, size, mime) ->
+                                    MovoDeskSessionClient.UploadQueueItem(
+                                        fileName = name,
+                                        contentType = mime,
+                                        sizeBytes = size,
+                                        openStream = { contentResolver.openInputStream(uri) }
+                                    )
+                                }
                             }
+                            svc.sessionClient.queueMultipleFileUploads(items)
+                        }
+                    }
+
+                    val anyFilesPickerLauncher = rememberLauncherForActivityResult(
+                        contract = ActivityResultContracts.GetMultipleContents()
+                    ) { uris: List<Uri> ->
+                        if (uris.isNotEmpty()) {
+                            val items = uris.mapNotNull { uri ->
+                                queryFileMeta(uri)?.let { (name, size, mime) ->
+                                    MovoDeskSessionClient.UploadQueueItem(
+                                        fileName = name,
+                                        contentType = mime,
+                                        sizeBytes = size,
+                                        openStream = { contentResolver.openInputStream(uri) }
+                                    )
+                                }
+                            }
+                            svc.sessionClient.queueMultipleFileUploads(items)
                         }
                     }
 
@@ -251,6 +422,26 @@ class MainActivity : ComponentActivity() {
                         onDispose { mdns.stop() }
                     }
 
+                    if (!showFullFilesPage && !showFullMirrorPage && !showClipboardHistory) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                    if (airMouseEnabled && !hasOverlayPermission) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, MaterialTheme.colorScheme.primary)
+                                .clickable { openOverlaySettings(this@MainActivity) }
+                                .padding(horizontal = 14.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                "Display Overlay is OFF — tap to enable (required to click/scroll outside MovoDesk)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     MovoDeskShell(
                         service = svc,
                         deviceName = svc.identity.deviceName,
@@ -278,7 +469,55 @@ class MainActivity : ComponentActivity() {
                             svc.sessionClient.sendCursorStyle(style)
                         },
                         onSendFilesClick = {
-                            filePickerLauncher.launch(arrayOf("image/*", "video/*"))
+                            filePickerLauncher.launch(
+                                androidx.activity.result.PickVisualMediaRequest(
+                                    ActivityResultContracts.PickVisualMedia.ImageAndVideo
+                                )
+                            )
+                        },
+                        onSendAnyFilesClick = {
+                            anyFilesPickerLauncher.launch("*/*")
+                        },
+                        onOpenFullFiles = { showFullFilesPage = true },
+                        onOpenFullMirror = { showFullMirrorPage = true },
+                        onOpenClipboardHistory = { showClipboardHistory = true },
+                        onOpenConnectionManager = { showConnectionManager = true },
+                        onMirrorPhoneToPc = {
+                            if (PhoneMirrorService.isRunning) {
+                                PhoneMirrorService.stop(this@MainActivity)
+                                android.widget.Toast.makeText(this@MainActivity, "Phone mirroring stopped", android.widget.Toast.LENGTH_SHORT).show()
+                            } else {
+                                val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
+                                mirrorConsentLauncher.launch(mpm.createScreenCaptureIntent())
+                            }
+                        },
+                        micSource = micSource,
+                        onSelectMicSource = { src ->
+                            micSource = src
+                            prefs.edit().putString("mic_source", src).apply()
+                            if (src == "Phone") {
+                                try {
+                                    val intent = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                        putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                        putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Speak to dictate into PC / TV")
+                                    }
+                                    speechLauncher.launch(intent)
+                                } catch (_: Exception) {
+                                    android.widget.Toast.makeText(this@MainActivity, "Speech recognition unavailable on this device", android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            } else if (src == "TV") {
+                                if (svc.btHidController.isConnected) svc.btHidController.sendTvKey("voice")
+                                else svc.sessionClient.sendKey("H", "press", 8)
+                            } else {
+                                svc.sessionClient.sendMediaAction("mic_mute")
+                            }
+                        },
+                        externalAirMouseEnabled = airMouseEnabled,
+                        onExternalAirMouseChanged = { enable ->
+                            airMouseEnabled = enable
+                            if (enable && !Settings.canDrawOverlays(this@MainActivity) && !prefs.getBoolean("overlay_prompt_dismissed", false)) {
+                                showOverlayPrompt = true
+                            }
                         },
                         onSelectProfile = { name, tp, air, smooth ->
                             profileName = name
@@ -407,8 +646,12 @@ class MainActivity : ComponentActivity() {
                             pairedHosts = svc.hostStore.listHosts()
                         }
                     )
+                    }
+                    }
+                    }
 
                     if (showQrScanner) {
+                        BackHandler(enabled = true) { showQrScanner = false }
                         QrScannerDialog(
                             onQrScanned = { rawUri ->
                                 showQrScanner = false
@@ -421,12 +664,225 @@ class MainActivity : ComponentActivity() {
                             onDismiss = { showQrScanner = false }
                         )
                     }
+
+                    if (showFullFilesPage) {
+                        BrowsePcScreen(
+                            sessionClient = svc.sessionClient,
+                            onSendFilesClick = {
+                                filePickerLauncher.launch(
+                                    androidx.activity.result.PickVisualMediaRequest(
+                                        ActivityResultContracts.PickVisualMedia.ImageAndVideo
+                                    )
+                                )
+                            },
+                            onSendAnyFilesClick = { anyFilesPickerLauncher.launch("*/*") },
+                            onClose = { showFullFilesPage = false }
+                        )
+                    }
+
+                    if (showFullMirrorPage) {
+                        PcMirrorScreen(
+                            sessionClient = svc.sessionClient,
+                            onClose = { showFullMirrorPage = false }
+                        )
+                    }
+
+                    if (showClipboardHistory) {
+                        val wifiSnap by svc.sessionClient.snapshot.collectAsState()
+                        val isClipConnected = wifiSnap.state == SessionState.AUTHENTICATED
+                        ClipboardHistoryScreen(
+                            isConnected = isClipConnected,
+                            onSendTextToDesk = { txt ->
+                                if (isClipConnected) {
+                                    svc.sessionClient.sendClipboardText(txt)
+                                    true
+                                } else {
+                                    false
+                                }
+                            },
+                            onClose = { showClipboardHistory = false }
+                        )
+                    }
+
+                    if (showConnectionManager) {
+                        val wifiSnap by svc.sessionClient.snapshot.collectAsState()
+                        val isBleConnected by svc.bleClient.authenticated.collectAsState()
+                        val isWifiConnected = wifiSnap.state == SessionState.AUTHENTICATED
+                        val isHidConnected = svc.btHidController.isConnected
+                        val isLiveConnected = isWifiConnected || isBleConnected || isHidConnected
+                        val isConnecting = !isLiveConnected && (
+                            wifiSnap.state == SessionState.CONNECTING ||
+                            wifiSnap.state == SessionState.HELLO_EXCHANGED
+                        )
+
+                        when {
+                            isLiveConnected -> {
+                                val transport = when {
+                                    isWifiConnected -> wifiSnap.lastRttMs?.let { "Wi-Fi (${it} ms)" } ?: "Wi-Fi"
+                                    isBleConnected -> "BLE GATT"
+                                    else -> "Bluetooth HID"
+                                }
+                                AlertDialog(
+                                    onDismissRequest = { showConnectionManager = false },
+                                    title = { Text("Connected") },
+                                    text = { Text("${wifiSnap.activeHostName?.ifBlank { "Device" } ?: "Device"} • $transport") },
+                                    confirmButton = {
+                                        Button(onClick = {
+                                            showConnectionManager = false
+                                            airMouseEnabled = false
+                                            phoneCameraStreamer?.stop()
+                                            phoneMicStreamer?.stop()
+                                            ClipboardHistoryStore.resetSyncHash()
+                                            svc.sessionClient.disconnect()
+                                            svc.bleClient.disconnect()
+                                            svc.btHidController.stop()
+                                            android.widget.Toast.makeText(this@MainActivity, "Disconnected", android.widget.Toast.LENGTH_SHORT).show()
+                                        }) { Text("Disconnect") }
+                                    },
+                                    dismissButton = {
+                                        TextButton(onClick = {
+                                            showConnectionManager = false
+                                            airMouseEnabled = false
+                                            phoneCameraStreamer?.stop()
+                                            phoneMicStreamer?.stop()
+                                            ClipboardHistoryStore.resetSyncHash()
+                                            svc.sessionClient.disconnect()
+                                            svc.bleClient.disconnect()
+                                            svc.btHidController.stop()
+                                            showQrScanner = true
+                                        }) { Text("Switch Device") }
+                                    }
+                                )
+                            }
+
+                            isConnecting -> {
+                                AlertDialog(
+                                    onDismissRequest = { showConnectionManager = false },
+                                    title = { Text("Connecting...") },
+                                    text = { Text(wifiSnap.statusMessage.ifBlank { "Connecting to PC..." }) },
+                                    confirmButton = {
+                                        Button(onClick = {
+                                            showConnectionManager = false
+                                            ClipboardHistoryStore.resetSyncHash()
+                                            svc.sessionClient.disconnect()
+                                        }) { Text("Cancel") }
+                                    },
+                                    dismissButton = {
+                                        TextButton(onClick = {
+                                            showConnectionManager = false
+                                            ClipboardHistoryStore.resetSyncHash()
+                                            svc.sessionClient.disconnect()
+                                            showQrScanner = true
+                                        }) { Text("Pair Another PC") }
+                                    }
+                                )
+                            }
+
+                            else -> {
+                                val firstSaved = pairedHosts.firstOrNull()
+                                AlertDialog(
+                                    onDismissRequest = { showConnectionManager = false },
+                                    title = { Text("Pair PC") },
+                                    text = {
+                                        Text(
+                                            if (firstSaved != null) "Not connected. Reconnect to ${firstSaved.hostName} or scan a new QR code."
+                                            else "Not connected. Scan the QR code shown on MovoDesk Desktop."
+                                        )
+                                    },
+                                    confirmButton = {
+                                        Button(onClick = {
+                                            showConnectionManager = false
+                                            cameraPermLauncher.launch(Manifest.permission.CAMERA)
+                                        }) { Text("Pair New PC / Scan QR") }
+                                    },
+                                    dismissButton = {
+                                        if (firstSaved != null) {
+                                            TextButton(onClick = {
+                                                showConnectionManager = false
+                                                ClipboardHistoryStore.resetSyncHash()
+                                                svc.sessionClient.connectPairedHost(firstSaved)
+                                            }) { Text("Connect to ${firstSaved.hostName}") }
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    if (showOverlayPrompt) {
+                        AlertDialog(
+                            onDismissRequest = {
+                                showOverlayPrompt = false
+                            },
+                            title = { Text("Display Overlay is OFF") },
+                            text = { Text("Display Over Other Apps is OFF. Without it, you won't be able to click or scroll after exiting MovoDesk—only the cursor will move.") },
+                            confirmButton = {
+                                Button(onClick = {
+                                    showOverlayPrompt = false
+                                    openOverlaySettings(this@MainActivity)
+                                }) { Text("Turn On Overlay") }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = {
+                                    showOverlayPrompt = false
+                                    prefs.edit().putBoolean("overlay_prompt_dismissed", true).apply()
+                                    android.widget.Toast.makeText(
+                                        this@MainActivity,
+                                        "Only cursor movement will work after exiting—click and scroll need Display Overlay.",
+                                        android.widget.Toast.LENGTH_LONG
+                                    ).show()
+                                }) { Text("Continue Without Overlay") }
+                            }
+                        )
+                    }
                 }
             }
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            // Post onto decorView so Android 12+ finishes granting window focus before reading primaryClip
+            window.decorView.post { autoSyncClipboardIfChanged() }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        hasOverlayPermission = Settings.canDrawOverlays(this)
+        val ss = phoneStorageServer
+        val svc = boundService
+        if (ss != null && svc != null) {
+            svc.sessionClient.sendPhoneStorageStatus(
+                granted = ss.isPermissionGranted(),
+                ip = ss.getLanIpv4(),
+                port = ss.port,
+                token = ss.token
+            )
+        }
+    }
+
+    private fun autoSyncClipboardIfChanged() {
+        val svc = boundService ?: return
+        if (svc.sessionClient.snapshot.value.state != SessionState.AUTHENTICATED) return
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return
+        val clip = cm.primaryClip ?: return
+        if (clip.itemCount <= 0) return
+        if (ClipboardHistoryStore.isSensitiveClip(clip.description)) {
+            return
+        }
+        val text = clip.getItemAt(0).coerceToText(this)?.toString() ?: return
+        if (ClipboardHistoryStore.recordPhoneCopy(text)) {
+            svc.sessionClient.sendClipboardText(text)
+            android.widget.Toast.makeText(this, "Sent to PC clipboard", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
     override fun onDestroy() {
+        phoneCameraStreamer?.stop()
+        phoneMicStreamer?.stop()
+        phoneStorageServer?.stop()
         // Only unbind UI; MovoDeskService keeps running in background until notification Disconnect or swipe-away.
         if (isBound) {
             unbindService(connection)
@@ -469,6 +925,16 @@ private fun MovoDeskShell(
     onScrollSpeedChange: (Float) -> Unit,
     onSelectCursorStyle: (String) -> Unit,
     onSendFilesClick: () -> Unit,
+    onSendAnyFilesClick: () -> Unit = {},
+    onOpenFullFiles: () -> Unit = {},
+    onOpenFullMirror: () -> Unit = {},
+    onOpenClipboardHistory: () -> Unit = {},
+    onOpenConnectionManager: () -> Unit = {},
+    onMirrorPhoneToPc: () -> Unit = {},
+    micSource: String = "PC",
+    onSelectMicSource: (String) -> Unit = {},
+    externalAirMouseEnabled: Boolean = false,
+    onExternalAirMouseChanged: (Boolean) -> Unit = {},
     onSelectProfile: (String, Float, Float, Float) -> Unit,
     onToggleAccel: (Boolean) -> Unit,
     onToggleAutoReconnect: (Boolean) -> Unit,
@@ -511,7 +977,13 @@ private fun MovoDeskShell(
         "Set" to NavIcons.Settings
     )
     var selectedTab by remember { mutableIntStateOf(if (pairedHosts.isEmpty()) 5 else 0) }
-    var airMouseEnabled by remember { mutableStateOf(false) }
+    BackHandler(enabled = !guestSlidesOnly && selectedTab != 0) {
+        selectedTab = 0
+    }
+    var airMouseEnabled by remember { mutableStateOf(externalAirMouseEnabled) }
+    LaunchedEffect(externalAirMouseEnabled) {
+        airMouseEnabled = externalAirMouseEnabled
+    }
 
     val isConnected = snapshot.state == SessionState.AUTHENTICATED
     val btHidConnected by service.btHidController.isConnectedFlow.collectAsState()
@@ -568,6 +1040,19 @@ private fun MovoDeskShell(
     val isLandscape = currentOrientation == Configuration.ORIENTATION_LANDSCAPE
     var railCollapsed by remember { mutableStateOf(false) }
 
+    // True Full-Screen Immersive Sticky Mode in Landscape (hides status bar & navigation bar)
+    LaunchedEffect(isLandscape) {
+        val act = context as? ComponentActivity ?: return@LaunchedEffect
+        val controller = androidx.core.view.WindowCompat.getInsetsController(act.window, act.window.decorView)
+        if (isLandscape) {
+            controller.systemBarsBehavior =
+                androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
     val statusDotColor = when {
         snapshot.isRecording -> MovoDanger
         snapshot.isPreviewActive -> MovoPrimary
@@ -593,6 +1078,7 @@ private fun MovoDeskShell(
                     onToggleAirMouse = {
                         val next = !airMouseEnabled
                         airMouseEnabled = next
+                        onExternalAirMouseChanged(next)
                         if (next) {
                             service.airProcessor.resetCalibration()
                             selectedTab = 2
@@ -607,11 +1093,15 @@ private fun MovoDeskShell(
                     sensorName = service.airSensorName,
                     scrollSpeed = scrollSpeed,
                     onToggleAirMouse = {
-                        airMouseEnabled = !airMouseEnabled
+                        val next = !airMouseEnabled
+                        airMouseEnabled = next
+                        onExternalAirMouseChanged(next)
                         if (airMouseEnabled) service.airProcessor.resetCalibration()
                     },
                     onRecenter = { service.airProcessor.recenter() },
-                    onCalibrateBias = { service.airProcessor.resetCalibration() }
+                    onCalibrateBias = { service.airProcessor.resetCalibration() },
+                    floatingBubbleEnabled = floatingBubbleEnabled,
+                    onToggleFloatingBubble = onToggleFloatingBubble
                 )
                 3 -> KeyboardPanel(sessionClient)
                 4 -> GamepadScreen(
@@ -641,6 +1131,12 @@ private fun MovoDeskShell(
                     onScrollSpeedChange = onScrollSpeedChange,
                     onSelectCursorStyle = onSelectCursorStyle,
                     onSendFilesClick = onSendFilesClick,
+                    onSendAnyFilesClick = onSendAnyFilesClick,
+                    onOpenFullFiles = onOpenFullFiles,
+                    onOpenFullMirror = onOpenFullMirror,
+                    onMirrorPhoneToPc = onMirrorPhoneToPc,
+                    micSource = micSource,
+                    onSelectMicSource = onSelectMicSource,
                     pointerAccel = pointerAccel,
                     autoReconnect = autoReconnect,
                     keepAwake = keepAwake,
@@ -815,24 +1311,12 @@ private fun MovoDeskShell(
                                 .size(34.dp)
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.surfaceVariant)
-                                .clickable {
-                                    val act = context as? ComponentActivity
-                                    if (act != null && !act.hasWindowFocus()) {
-                                        android.widget.Toast.makeText(
-                                            context,
-                                            "Open MovoDesk in foreground to read clipboard",
-                                            android.widget.Toast.LENGTH_SHORT
-                                        ).show()
-                                    } else {
-                                        val resultMsg = service.sendPhoneClipboardToTarget()
-                                        android.widget.Toast.makeText(context, resultMsg, android.widget.Toast.LENGTH_SHORT).show()
-                                    }
-                                },
+                                .clickable { onOpenClipboardHistory() },
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = RemoteIcons.Clipboard,
-                                contentDescription = "Sync Clipboard",
+                                contentDescription = "Clipboard History",
                                 tint = MovoSecondary,
                                 modifier = Modifier.size(18.dp)
                             )
@@ -840,7 +1324,7 @@ private fun MovoDeskShell(
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceVariant,
                             shape = RoundedCornerShape(20.dp),
-                            modifier = Modifier.clickable { selectedTab = 5 }
+                            modifier = Modifier.clickable { onOpenConnectionManager() }
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -998,6 +1482,16 @@ private fun SettingsConnectScreen(
     onScrollSpeedChange: (Float) -> Unit,
     onSelectCursorStyle: (String) -> Unit,
     onSendFilesClick: () -> Unit,
+    onSendAnyFilesClick: () -> Unit = {},
+    onOpenFullFiles: () -> Unit = {},
+    onOpenFullMirror: () -> Unit = {},
+    onOpenClipboardHistory: () -> Unit = {},
+    onOpenConnectionManager: () -> Unit = {},
+    onMirrorPhoneToPc: () -> Unit = {},
+    micSource: String = "PC",
+    onSelectMicSource: (String) -> Unit = {},
+    externalAirMouseEnabled: Boolean = false,
+    onExternalAirMouseChanged: (Boolean) -> Unit = {},
     pointerAccel: Boolean,
     autoReconnect: Boolean,
     keepAwake: Boolean,
@@ -1094,10 +1588,63 @@ private fun SettingsConnectScreen(
             }
         }
 
-        // Send Photos / Videos (LAN only)
-        SettingsCard("FILE TRANSFER (LAN ONLY)") {
-            Button(onClick = onSendFilesClick, modifier = Modifier.fillMaxWidth()) {
-                Text("Send Photos & Videos to PC")
+        // Send Photos / Videos / Files (LAN only — multi-select sequential streaming)
+        SettingsCard("FILES, MIRROR & MIC") {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onSendFilesClick, modifier = Modifier.weight(1f)) {
+                    Text("Send Media", fontSize = 12.sp)
+                }
+                OutlinedButton(onClick = onSendAnyFilesClick, modifier = Modifier.weight(1f)) {
+                    Text("Send Files", fontSize = 12.sp)
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = onOpenFullFiles,
+                    modifier = Modifier.weight(1f)
+                ) { Text("Browse PC", fontSize = 12.sp) }
+                OutlinedButton(
+                    onClick = onOpenFullMirror,
+                    modifier = Modifier.weight(1f)
+                ) { Text("PC Mirror", fontSize = 12.sp) }
+            }
+            OutlinedButton(
+                onClick = onMirrorPhoneToPc,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    if (PhoneMirrorService.isRunning) "Stop Mirroring Phone to PC" else "Mirror Phone Screen to PC",
+                    fontSize = 12.sp
+                )
+            }
+            Text("Mic Source", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("Phone", "PC", "TV").forEach { src ->
+                    FilterChip(
+                        selected = micSource == src,
+                        onClick = { onSelectMicSource(src) },
+                        label = { Text(src, fontSize = 11.sp) }
+                    )
+                }
+            }
+            Text(
+                when (micSource) {
+                    "Phone" -> "Uses Android speech-to-text to dictate into your active PC/TV field."
+                    "TV" -> "Sends AC Search / Voice trigger over BT HID or Wi-Fi (raw TV mic audio cannot stream back over BT HID)."
+                    else -> "Toggles Windows PC microphone mute via Core Audio."
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            snapshot.uploadProgress?.let { frac ->
+                androidx.compose.material3.LinearProgressIndicator(
+                    progress = { frac.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedButton(
+                    onClick = { sessionClient.cancelUploadQueue() },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Cancel Queue") }
             }
             snapshot.fileTransferStatus?.let {
                 Text(it, style = MaterialTheme.typography.labelSmall, color = MovoSecondary)
@@ -1202,10 +1749,37 @@ private fun SettingsConnectScreen(
         // Background Air Mouse Clicking
         SettingsCard("BACKGROUND AIR MOUSE CLICKING") {
             ToggleRow("Volume Keys = Left / Right Click", volumeClickEnabled, onToggleVolumeClick)
+            val overlayCtx = LocalContext.current
+            val overlayAllowedNow = android.provider.Settings.canDrawOverlays(overlayCtx)
             ToggleRow("Floating Glass Click Bubble (Overlay)", floatingBubbleEnabled, onToggleFloatingBubble)
+            if (!overlayAllowedNow) {
+                Button(
+                    onClick = { openOverlaySettings(overlayCtx) },
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text("Turn On Overlay (OFF — tap to enable)")
+                }
+            }
             ToggleRow("Dwell-to-Click (~0.95s hold)", dwellToClickEnabled, onToggleDwellToClick)
+            val ctx = LocalContext.current
+            OutlinedButton(
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        try {
+                            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                data = Uri.parse("package:${ctx.packageName}")
+                            }
+                            ctx.startActivity(intent)
+                        } catch (_: Exception) {
+                            ctx.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                        }
+                    }
+                }
+            ) { Text("Allow Unrestricted Battery (Screen-Off Click)", fontSize = 12.sp) }
             Text(
-                "Some Android ROMs restrict background volume-key interception when the screen is off or locked. Use the Floating Click Bubble or Notification actions (Click, R-Click, Recenter, Disconnect) as fallback.",
+                "Holds a partial WakeLock + WifiLock while Volume Click is enabled. Some Android OEM ROMs still restrict background/screen-off volume presses unless battery is set to Unrestricted. Use the Floating Click Bubble or Notification actions as fallback.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -1267,6 +1841,12 @@ private fun SettingsConnectScreen(
             Text("Status: ${when { btHidEnabled -> btHidStatus; useBleTransport -> bleStatus; else -> snapshot.statusMessage }}", style = MaterialTheme.typography.bodySmall)
             Text("RTT: ${snapshot.lastRttMs?.let { "$it ms" } ?: "—"} • Device: $deviceName ($deviceId)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text("Permissions: Camera (QR only), Bluetooth (BLE/HID), Overlay (optional bubble), Notifications (background service).", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                "Android blocks background apps from reading copies silently; use the Sync Clip button on the overlay/notification or switch back to MovoDesk to push Phone -> PC clips.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text("Build Dec28-v3", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
         }
 
         TextButton(onClick = { showAdvanced = !showAdvanced }) {

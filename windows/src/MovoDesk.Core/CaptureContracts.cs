@@ -27,6 +27,7 @@ public sealed class CaptureConsentPolicy
     public bool AllowScreenRecording { get; set; }
     public bool AllowScreenPreview { get; set; }
     public bool AllowClipboardSync { get; set; }
+    public bool AllowFileBrowsing { get; set; } = true;
 }
 
 /// <summary>

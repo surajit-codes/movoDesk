@@ -19,15 +19,20 @@ public sealed class MovoDeskWebSocketServer : IAsyncDisposable
 
     private readonly DpapiHostIdentityProvider _hostIdentity;
     private readonly SessionManager _sessionManager;
+    private readonly Func<string, int, byte[]?>? _thumbnailProvider;
     private WebApplication? _app;
 
     public int Port { get; private set; } = DefaultPort;
     public bool IsRunning => _app is not null;
 
-    public MovoDeskWebSocketServer(DpapiHostIdentityProvider hostIdentity, SessionManager sessionManager)
+    public MovoDeskWebSocketServer(
+        DpapiHostIdentityProvider hostIdentity,
+        SessionManager sessionManager,
+        Func<string, int, byte[]?>? thumbnailProvider = null)
     {
         _hostIdentity = hostIdentity;
         _sessionManager = sessionManager;
+        _thumbnailProvider = thumbnailProvider;
     }
 
     public async Task StartAsync(int port = DefaultPort, CancellationToken ct = default)
@@ -57,6 +62,12 @@ public sealed class MovoDeskWebSocketServer : IAsyncDisposable
         app.Map("/ws/v1", HandleWebSocketRequestAsync);
         app.MapPut("/api/v1/files", HandleFileUploadAsync);
         app.MapPut("/api/v1/clipboard", HandleClipboardUploadAsync);
+        app.MapGet("/api/v1/files/list", HandleListPcFilesAsync);
+        app.MapGet("/api/v1/files/stream", HandleStreamPcFileAsync);
+        app.MapGet("/api/v1/files/thumb", HandleFileThumbnailAsync);
+        app.MapPut("/api/v1/mirror", HandlePhoneMirrorFrameAsync);
+        app.MapPut("/api/v1/camera/frame", HandlePhoneCameraFrameAsync);
+        app.MapPut("/api/v1/camera/audio", HandlePhoneCameraAudioAsync);
 
         await app.StartAsync(ct);
         _app = app;
@@ -130,11 +141,7 @@ public sealed class MovoDeskWebSocketServer : IAsyncDisposable
             return;
         }
 
-        string dir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            "Downloads",
-            "MovoDesk");
-        Directory.CreateDirectory(dir);
+        string dir = FileOrganizer.GetCategoryFolder(sanitizedFileName);
 
         // Validate free disk space before writing.
         string? root = Path.GetPathRoot(dir);
@@ -189,6 +196,181 @@ public sealed class MovoDeskWebSocketServer : IAsyncDisposable
 
         context.Response.StatusCode = StatusCodes.Status200OK;
         await context.Response.WriteAsJsonAsync(new { saved = true, fileName = finalName, bytes = written });
+    }
+
+    private async Task HandleListPcFilesAsync(HttpContext context)
+    {
+        string token = context.Request.Query["token"].ToString();
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            token = context.Request.Headers["X-MovoDesk-Browse-Token"].ToString();
+        }
+        if (!_sessionManager.ValidateBrowseToken(token) || !_sessionManager.CaptureConsent.AllowFileBrowsing)
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            await context.Response.WriteAsync("Invalid or expired browse token.");
+            return;
+        }
+        string root = context.Request.Query["root"].ToString();
+        if (string.IsNullOrWhiteSpace(root)) root = "Downloads";
+        string path = context.Request.Query["path"].ToString();
+        var entries = FileOrganizer.ListDirectory(root, path);
+        context.Response.StatusCode = StatusCodes.Status200OK;
+        await context.Response.WriteAsJsonAsync(new { root, path, entries });
+    }
+
+    private async Task HandleStreamPcFileAsync(HttpContext context)
+    {
+        string token = context.Request.Query["token"].ToString();
+        if (!_sessionManager.ValidateBrowseToken(token) || !_sessionManager.CaptureConsent.AllowFileBrowsing)
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            await context.Response.WriteAsync("Invalid or expired stream token.");
+            return;
+        }
+        string rootKey = context.Request.Query["root"].ToString();
+        string relPath = context.Request.Query["path"].ToString();
+        if (!FileOrganizer.GetAllowedRoots().TryGetValue(rootKey, out string? rootPath) ||
+            !FileOrganizer.TryResolveSafePath(rootPath, relPath, out string fullPath) ||
+            !File.Exists(fullPath))
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            await context.Response.WriteAsync("File not found.");
+            return;
+        }
+
+        string mime = FileOrganizer.GetMimeType(fullPath);
+        string fileName = Path.GetFileName(fullPath);
+        // Built-in HTTP Range (206 Partial Content) streaming for instant video/audio seek & playback.
+        await Results.File(fullPath, contentType: mime, fileDownloadName: null, enableRangeProcessing: true)
+            .ExecuteAsync(context);
+        _ = fileName;
+    }
+
+    private async Task HandleFileThumbnailAsync(HttpContext context)
+    {
+        string token = context.Request.Query["token"].ToString();
+        if (!_sessionManager.ValidateBrowseToken(token) || !_sessionManager.CaptureConsent.AllowFileBrowsing)
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            await context.Response.WriteAsync("Invalid or expired thumbnail token.");
+            return;
+        }
+        string rootKey = context.Request.Query["root"].ToString();
+        string relPath = context.Request.Query["path"].ToString();
+        int size = int.TryParse(context.Request.Query["size"], out int s) ? Math.Clamp(s, 64, 640) : 320;
+        if (_thumbnailProvider is null ||
+            !FileOrganizer.GetAllowedRoots().TryGetValue(rootKey, out string? rootPath) ||
+            !FileOrganizer.TryResolveSafePath(rootPath, relPath, out string fullPath) ||
+            !File.Exists(fullPath))
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+        byte[]? thumb = _thumbnailProvider(fullPath, size);
+        if (thumb is null || thumb.Length == 0)
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+        context.Response.ContentType = "image/jpeg";
+        context.Response.Headers.CacheControl = "private, max-age=300";
+        await context.Response.Body.WriteAsync(thumb, context.RequestAborted);
+    }
+
+    private async Task HandlePhoneMirrorFrameAsync(HttpContext context)
+    {
+        string token = context.Request.Query["token"].ToString();
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            token = context.Request.Headers["X-MovoDesk-Browse-Token"].ToString();
+        }
+        if (!_sessionManager.ValidateBrowseToken(token))
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            await context.Response.WriteAsync("Invalid or expired mirror token.");
+            return;
+        }
+        using var ms = new MemoryStream();
+        byte[] buf = new byte[64 * 1024];
+        int read;
+        while ((read = await context.Request.Body.ReadAsync(buf, context.RequestAborted)) > 0)
+        {
+            if (ms.Length + read > 4 * 1024 * 1024)
+            {
+                context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+                return;
+            }
+            ms.Write(buf, 0, read);
+        }
+        if (ms.Length > 0)
+        {
+            _sessionManager.NotifyMirrorFrame(ms.ToArray());
+        }
+        context.Response.StatusCode = StatusCodes.Status200OK;
+    }
+
+    private async Task HandlePhoneCameraFrameAsync(HttpContext context)
+    {
+        string token = context.Request.Query["token"].ToString();
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            token = context.Request.Headers["X-MovoDesk-Browse-Token"].ToString();
+        }
+        if (!_sessionManager.ValidateBrowseToken(token))
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            await context.Response.WriteAsync("Invalid or expired camera token.");
+            return;
+        }
+        using var ms = new MemoryStream();
+        byte[] buf = new byte[64 * 1024];
+        int read;
+        while ((read = await context.Request.Body.ReadAsync(buf, context.RequestAborted)) > 0)
+        {
+            if (ms.Length + read > 4 * 1024 * 1024)
+            {
+                context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+                return;
+            }
+            ms.Write(buf, 0, read);
+        }
+        if (ms.Length > 0)
+        {
+            _sessionManager.NotifyCameraFrame(ms.ToArray());
+        }
+        context.Response.StatusCode = StatusCodes.Status200OK;
+    }
+
+    private async Task HandlePhoneCameraAudioAsync(HttpContext context)
+    {
+        string token = context.Request.Query["token"].ToString();
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            token = context.Request.Headers["X-MovoDesk-Browse-Token"].ToString();
+        }
+        if (!_sessionManager.ValidateBrowseToken(token))
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            return;
+        }
+        using var ms = new MemoryStream();
+        byte[] buf = new byte[16 * 1024];
+        int read;
+        while ((read = await context.Request.Body.ReadAsync(buf, context.RequestAborted)) > 0)
+        {
+            if (ms.Length + read > 256 * 1024)
+            {
+                context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+                return;
+            }
+            ms.Write(buf, 0, read);
+        }
+        if (ms.Length > 0)
+        {
+            _sessionManager.NotifyCameraAudio(ms.ToArray());
+        }
+        context.Response.StatusCode = StatusCodes.Status200OK;
     }
 
     private static string GetUniqueFilePath(string dir, string fileName)
