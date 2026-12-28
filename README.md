@@ -1,22 +1,105 @@
-# MovoDesk
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/movodesk-mark-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/brand/movodesk-mark-light.svg" />
+    <img alt="MovoDesk" src="assets/brand/movodesk-mark-dark.svg" width="84" />
+  </picture>
 
-MovoDesk turns an Android smartphone into a wireless air mouse, trackpad, keyboard, and PC remote for Windows over the local network or Bluetooth LE. No cloud backend or account is required.
+  <h1>MovoDesk</h1>
 
-## Status
+  <p>Local-first Android &rarr; Windows remote, trackpad, air mouse, gamepad, file hub, mirror, and wireless webcam suite &mdash; no cloud backend or accounts.</p>
 
-Currently at **v1.x** (Wi-Fi primary, BLE GATT secondary):
+  <p>
+    <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-07BEB8?style=flat-square" /></a>
+    <img alt=".NET 10 LTS" src="https://img.shields.io/badge/.NET-10%20LTS-512BD4?style=flat-square" />
+    <img alt="Kotlin and Jetpack Compose" src="https://img.shields.io/badge/Android-Kotlin%20%2F%20Compose-3DDC84?style=flat-square" />
+    <img alt="Local Only" src="https://img.shields.io/badge/backend-Zero%20Cloud-0A181A?style=flat-square" />
+  </p>
+</div>
 
-- **Windows host:** Dark obsidian/emerald WPF app with scannable QR pairing, `wss://` WebSocket server (mDNS discovery), `BLE GATT` server with mandatory `ECDH P-256` + `HKDF-SHA256` + `AES-256-GCM` encryption, DPAPI credential storage, Win32 `SendInput`, `InputStateTracker` cleanup, UIPI detection, system tray, autostart, and opt-in screenshot/frame-sequence recording.
-- **Android client:** Dark-first Jetpack Compose app with offline CameraX + ML Kit QR scanning, mDNS auto-discovery, full-bleed trackpad, sectioned keyboard + numpad, session-scoped air mouse, PC remote with presenter timer, and Wi-Fi / BLE switcher.
-- **Shared protocol (`protocol/`):** Language-agnostic `v1` JSON control envelopes + little-endian binary Fast Path frames with golden cross-language test vectors.
-- **Hardware note:** BLE GATT interoperability is verified on `Realtek USB\VID_0BDA&PID_B85C` + Android 15 (`I2301`). Other adapters remain untested; Wi-Fi stays the primary transport.
+---
 
-## Architecture
+## Why MovoDesk?
 
-- `assets/brand/` — Scalable SVG brand marks (dark, light, and glyph variants).
-- `protocol/` — Shared `v1` schemas and golden test vectors verified by both C# and Kotlin tests.
-- `windows/` — C# / .NET 10 LTS host (`MovoDesk.sln`): `Protocol`, `Core`, `Infrastructure`, `Platform.Windows`, `Desktop`, and unit tests.
-- `android/` — Kotlin / Jetpack Compose client: `:core:protocol`, `:core:domain`, `:data:transport`, `:platform:android`, and `:app`.
+| Capability | MovoDesk | Generic Wi-Fi Mouse Apps | Cloud Remote Apps |
+| :--- | :---: | :---: | :---: |
+| Local-only (no account, telemetry, or ads) | Yes | Often ad-supported | No (cloud relay) |
+| Pinned TLS (`wss://`) + `ECDSA P-256` QR/SAS pairing | Yes | Rarely | Account-based |
+| BLE GATT with mandatory `AES-256-GCM` AEAD | Yes | No | No |
+| Serverless `BluetoothHidDevice` mode (no PC/TV app) | Yes | No | No |
+| Hybrid JSON control + binary Fast Path input frames | Yes | Varies | No |
+| Two-way file browsing with HTTP `206` Range streaming | Yes | Basic upload only | Relay-limited |
+| Multi-touch FPS / Console gamepad + held-input cleanup | Yes | Rare | Rare |
+| Standalone phone screen mirroring window | Yes | Rare | Yes (cloud/paid) |
+
+---
+
+## Key Features
+
+### Windows Host (`UI v3.3 Fluent`)
+
+- **Modern Fluent Desktop Shell:** Built-in .NET 10 dark theming with `Teal Dark` / `Slate OLED` / `Clean Light` segmented theme pills, slim `220px` navigation-only sidebar, edge-to-edge workspace, DWM dark/light title bar, and custom themed popup selectors (no classic Aero2 `ComboBox` dropdowns).
+- **Secure Pairing & Transports:** Scannable QR pairing (offline via `QRCoder`), `wss://` WebSocket server (mDNS `_movodesk._tcp.local.` advertisement), secondary `BLE GATT` server with mandatory `ECDH P-256` + `HKDF-SHA256` + `AES-256-GCM` encryption, and DPAPI-protected identity/device storage.
+- **Input Engine & Safety:** Win32 `SendInput` injection, `InputStateTracker` guaranteed release-all cleanup on disconnect/timeout/revocation, UIPI elevation detection, clean Close (`×`) with opt-in system tray mode (default off), and explicit `Disconnect` / `Quit App` controls.
+- **Received Files & Two-Way Browsing:** Auto-categorized `Downloads\MovoDesk\` organizer (`Photos`, `Videos`, `APKs`, `Docs`, `Audio`, `Archives`, `Other`), full-width `Details` (`DataGrid` with right-click menu & top selection bar) and borderless `Gallery` views, authenticated `/api/v1/files/thumb` Shell thumbnails (`IShellItemImageFactory`), and HTTP `206` Range video streaming.
+- **Browse Phone, Mirror & Camera:** Two-way `Browse Phone` browser with one-tap Android storage permission prompt, standalone `PhoneMirrorWindow`, live `Phone Camera` view, `VirtualCamBridge` (`MFCreateVirtualCamera` shared-memory scaffolding), and `NAudio` + **VB-CABLE** wireless microphone routing with gain slider and level meter.
+
+### Android Client
+
+- **Pairing & Discovery:** Offline CameraX + ML Kit QR scanner, mDNS LAN auto-discovery, Android Keystore `ECDSA P-256` identity, and state-gated `Connection Manager` (`Disconnect` / `Switch Device` shown only when connected; `Pair PC` / `Cancel` when offline or connecting).
+- **Trackpad, Keyboard & Air Mouse:** Full-bleed multi-touch trackpad, responsive keyboard with shortcuts/numpad, and session-scoped Air Mouse with a direct **`Floating Bubble`** toggle, overlay permission prompt/banner, draggable `L / R / Drag / Pause / Clip / ×` pill, auto-pause on close, and `START_STICKY` `ForegroundService` keep-alive.
+- **Smart TV Remote & Gamepad:** Serverless `BluetoothHidDevice` TV Remote (D-pad, Back, Home, Menu, Volume, Channel, OTT quick-launchers) and multi-touch FPS / Console Gamepad with a compact landscape navigation rail.
+- **Files, Mirroring & Camera:** Multi-file selection (`PickMultipleVisualMedia` + `GetMultipleContents`) with sequential chunked upload queue, borderless theme-matched `Browse PC` gallery with real thumbnails and Range video streaming, full-screen PC Mirror (rotation-safe + pinch-to-zoom), `MediaProjection` Phone-to-PC mirroring, and CameraX `RGBA_8888` + 16 kHz PCM mic streaming.
+- **Clipboard History (`Phone | Desk`):** Local-only bounded 50-item history per tab with search, copy/send/delete, prominent **`Send Phone Clip to PC`** action (bypasses loop-prevention hash on manual send), automatic focus-based sync (`onWindowFocusChanged`), `ACTION_PROCESS_TEXT` ("Send to MovoDesk PC"), Quick Settings tile, and notification / floating-bubble `Sync Clip` trampoline.
+
+---
+
+## Platform Caveats & Hardware Notes
+
+- **Virtual Camera (`MovoDeskVirtualCam.dll`):** Windows 11 `MFCreateVirtualCamera` source registration is scaffolded in `VirtualCamBridge.cs` (`C:\ProgramData\MovoDesk\vcam\`). Compiling the native C++ DLL requires Visual Studio C++ Build Tools; **no pre-compiled DLL is bundled in this repo yet**.
+- **Wireless Microphone:** System-wide meeting mic routing in Zoom, Meet, Teams, or Discord requires installing free **[VB-CABLE](https://vb-audio.com/Cable/)** (`CABLE Input` &rarr; `CABLE Output`). MovoDesk auto-detects and selects `CABLE Input` when present.
+- **Android Background Limits:**
+  - **Display over other apps** is required to click, drag, or scroll outside MovoDesk when using Air Mouse (Android 11–15 restricts direct deep-linking to the inner toggle on some OEM ROMs, so MovoDesk passes highlight args and shows a quick prompt).
+  - **Unrestricted battery** is recommended to prevent OEM ROMs from killing the active background session.
+  - **Clipboard reads:** Android blocks silent background `primaryClip` reads. PC &rarr; Phone sync works automatically in the background; Phone &rarr; PC sync runs when MovoDesk regains focus or via the one-tap `Sync Clip` button (floating bubble, notification, or Quick Settings tile).
+- **BLE Hardware Note:** BLE GATT interoperability is verified on `Realtek USB\VID_0BDA&PID_B85C` + Android 15 (`I2301`). Other Bluetooth adapters remain untested; Wi-Fi remains the primary transport.
+
+---
+
+## Screenshots & Demo
+
+<!-- Place real captures under docs/media/ and link them here without broken paths:
+![Windows Desktop Host](docs/media/windows-overview.png)
+![Android Remote & Trackpad](docs/media/android-controls.png)
+-->
+
+*Screenshots and demo clips will be added under `docs/media/`.*
+
+---
+
+## Security Architecture
+
+- **Zero Cloud Backend:** All pairing, control, input, clipboard, mirroring, and file traffic stays on your local LAN or Bluetooth link.
+- **Wi-Fi (`wss://`):** Self-signed host TLS certificate pinned by SHA-256 on QR pairing and reconnects; mutual identity verification uses `ECDSA P-256` signatures over length-prefixed canonical transcripts (no double-hashing).
+- **BLE GATT:** Mandatory application-level `ECDH P-256` key exchange signed by paired identity keys, `HKDF-SHA256` directional keys, `AES-256-GCM` AEAD, and separate `uint32` sliding replay windows.
+- **Host Safety & Consent:** Private keys stored in Windows DPAPI (`CurrentUser`) and Android Keystore. Clipboard sync, screenshots, screen recording, live preview, and file browsing are consent-gated, UIPI blocks are reported non-fatally without requesting elevation, and held keys/buttons are always released on teardown.
+
+See [SECURITY.md](SECURITY.md) for the threat model and vulnerability reporting guidance.
+
+---
+
+## Repository Structure
+
+```text
+assets/brand/   Scalable SVG brand marks (dark, light, and glyph variants)
+protocol/       Shared v1 JSON schemas and cross-language golden test vectors
+windows/        C# / .NET 10 LTS host (MovoDesk.sln): Protocol, Core,
+                Infrastructure, Platform.Windows, Desktop, and xUnit tests
+android/        Kotlin / Jetpack Compose client: :core:protocol, :core:domain,
+                :data:transport, :platform:android, and :app
+```
+
+---
 
 ## Prerequisites
 
@@ -43,9 +126,37 @@ dotnet run --project src\MovoDesk.Desktop\MovoDesk.Desktop.csproj
 dotnet publish src\MovoDesk.Desktop\MovoDesk.Desktop.csproj -c Release -r win-x64 --no-self-contained -o publish\win-x64
 ```
 
+> If sharing the executable with PCs that do not have .NET 10 installed, replace `--no-self-contained` with `--self-contained`.
+
 ### Android
 
 ```powershell
 cd android
 .\gradlew.bat :core:protocol:test :core:domain:test testDebugUnitTest assembleDebug
 ```
+
+---
+
+## Firewall Troubleshooting (Port `47650`)
+
+MovoDesk's local Wi-Fi server listens on TCP port **`47650`**. If your phone cannot discover or connect to the PC:
+
+1. Ensure both devices are on the same Wi-Fi subnet and set your Windows network profile to **Private**.
+2. Allow inbound TCP `47650` in Windows Defender Firewall (PowerShell as Administrator):
+
+```powershell
+netsh advfirewall firewall add rule name="MovoDesk Wi-Fi (TCP 47650)" dir=in action=allow protocol=TCP localport=47650 profile=private
+```
+
+---
+
+## Roadmap
+
+Planned future additions (not yet implemented):
+
+- Pre-compiled native `MovoDeskVirtualCam.dll` binary (signed/packaged)
+- macOS and Linux desktop hosts & iOS client
+
+## License
+
+Released under the [MIT License](LICENSE).
