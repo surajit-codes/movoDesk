@@ -114,10 +114,10 @@ fun PcMirrorScreen(
             )
         }
 
-        // Slim floating top bar with clean statusBar/cutout insets & explicit 1x Reset
+        // Slim floating top bar with OLED dark glass styling
         Surface(
-            color = Color(0xCC071314),
-            shape = RoundedCornerShape(14.dp),
+            color = Color(0xCC090A0D),
+            shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
@@ -126,15 +126,15 @@ fun PcMirrorScreen(
                 .padding(12.dp)
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("PC Mirror • ${"%.1f".format(scale)}x", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFC4FFF9))
+                Text("PC Mirror • ${"%.1f".format(scale)}x", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFF8FAFC))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (scale > 1.05f) {
                         OutlinedButton(onClick = { scale = 1f; offsetX = 0f; offsetY = 0f }) {
-                            Text("Reset", fontSize = 11.sp, color = Color(0xFFC4FFF9))
+                            Text("1x", fontSize = 11.sp, color = Color(0xFFF8FAFC))
                         }
                     }
                     Button(
@@ -144,10 +144,10 @@ fun PcMirrorScreen(
                         },
                         colors = androidx.compose.material3.ButtonDefaults.buttonColors(
                             containerColor = Color(0xFF07BEB8),
-                            contentColor = Color(0xFF071314)
+                            contentColor = Color(0xFF041213)
                         )
-                    ) { Text(if (snapshot.isPreviewActive) "Stop" else "Start", fontSize = 11.sp) }
-                    OutlinedButton(onClick = onClose) { Text("Close", fontSize = 11.sp, color = Color(0xFFC4FFF9)) }
+                    ) { Text(if (snapshot.isPreviewActive) "Stop" else "Start", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) }
+                    OutlinedButton(onClick = onClose) { Text("Close", fontSize = 11.sp, color = Color(0xFFF8FAFC)) }
                 }
             }
         }

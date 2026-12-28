@@ -2,8 +2,10 @@ package com.movodesk.app
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.provider.Settings
@@ -17,8 +19,9 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 /**
- * Thumb-friendly draggable floating glass pill (SYSTEM_ALERT_WINDOW) for background
- * Left Click, Right Click, Drag Lock, and Recenter over other apps.
+ * Modern OLED dark glass draggable floating dock (SYSTEM_ALERT_WINDOW)
+ * with direct live resize (- / +), Left/Right click, Drag Hold, Pause Air Mouse,
+ * quick Clip sync, and Close — preserving screen position across resizes.
  */
 class FloatingClickBubble(
     private val context: Context,
@@ -32,21 +35,9 @@ class FloatingClickBubble(
     private val prefs = context.getSharedPreferences("movodesk_ui_prefs", Context.MODE_PRIVATE)
     private var rootView: View? = null
     private var dragLocked = false
-    private var sizeMode: Int = prefs.getInt("bubble_size_mode", 1) // 0=S, 1=M, 2=L
-
-    private val sizeScale: Float
-        get() = when (sizeMode) {
-            0 -> 0.78f
-            2 -> 1.22f
-            else -> 1.0f
-        }
-
-    private val sizeLabel: String
-        get() = when (sizeMode) {
-            0 -> "S"
-            2 -> "L"
-            else -> "M"
-        }
+    private var scaleFactor: Float = prefs.getFloat("bubble_scale_factor", 1.0f).coerceIn(0.72f, 1.45f)
+    private var lastX: Int = -1
+    private var lastY: Int = -1
 
     val isShowing: Boolean
         get() = rootView != null
@@ -54,17 +45,29 @@ class FloatingClickBubble(
     fun canDrawOverlays(): Boolean = Settings.canDrawOverlays(context)
 
     private fun dp(value: Int): Int =
-        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value * sizeScale, context.resources.displayMetrics).toInt()
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value * scaleFactor, context.resources.displayMetrics).toInt()
 
-    private fun makeCircleBg(fillHex: String, strokeHex: String, strokeDp: Int = 1): GradientDrawable =
+    private fun makePillButtonBg(fillHex: String, strokeHex: String, radiusDp: Int = 18, strokeDp: Int = 1): GradientDrawable =
         GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(radiusDp).toFloat()
             setColor(Color.parseColor(fillHex))
-            setStroke(dp(strokeDp), Color.parseColor(strokeHex))
+            setStroke(dp(strokeDp).coerceAtLeast(1), Color.parseColor(strokeHex))
         }
 
+    private fun resizeBy(delta: Float) {
+        val next = (scaleFactor + delta).coerceIn(0.72f, 1.45f)
+        if (next == scaleFactor) return
+        scaleFactor = next
+        prefs.edit().putFloat("bubble_scale_factor", scaleFactor).apply()
+        val savedX = lastX
+        val savedY = lastY
+        hide()
+        show(savedX, savedY)
+    }
+
     @SuppressLint("ClickableViewAccessibility")
-    fun show() {
+    fun show(initialPosX: Int = -1, initialPosY: Int = -1) {
         if (rootView != null || !canDrawOverlays()) return
         dragLocked = false
 
@@ -76,6 +79,9 @@ class FloatingClickBubble(
         }
 
         val dm = context.resources.displayMetrics
+        val startX = if (initialPosX >= 0) initialPosX else if (lastX >= 0) lastX else dp(12)
+        val startY = if (initialPosY >= 0) initialPosY else if (lastY >= 0) lastY else (dm.heightPixels * 0.35f).toInt()
+
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -84,31 +90,52 @@ class FloatingClickBubble(
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dp(16)
-            y = (dm.heightPixels * 0.35f).toInt()
+            x = startX
+            y = startY
         }
 
         val pill = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(10), dp(10), dp(10))
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(8), dp(8), dp(8), dp(8))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#E60A1B1D"))
-                cornerRadius = dp(40).toFloat()
-                setStroke(dp(1), Color.parseColor("#779CEAEF"))
+                setColor(Color.parseColor("#EA0B0D12"))
+                cornerRadius = dp(24).toFloat()
+                setStroke(dp(1).coerceAtLeast(1), Color.parseColor("#38FFFFFF"))
             }
-            elevation = dp(10).toFloat()
+            elevation = dp(12).toFloat()
         }
 
-        fun makeActionCircle(label: String, fill: String, stroke: String, textColor: String, sizeDp: Int = 56, onClick: (TextView) -> Unit): TextView {
+        val mainRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val utilRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(6), 0, 0)
+        }
+
+        fun makeActionButton(
+            label: String,
+            fill: String,
+            stroke: String,
+            textColor: String,
+            widthDp: Int,
+            heightDp: Int,
+            endMarginDp: Int = 6,
+            onClick: (TextView) -> Unit
+        ): TextView {
             val tv = TextView(context).apply {
                 text = label
-                textSize = if (label.length > 2) 11f else 13f
+                textSize = (if (label.length > 2) 11f else 13f) * scaleFactor.coerceIn(0.85f, 1.25f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 gravity = Gravity.CENTER
                 setTextColor(Color.parseColor(textColor))
-                background = makeCircleBg(fill, stroke, 1)
-                layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)).apply {
-                    marginEnd = dp(8)
+                background = makePillButtonBg(fill, stroke, 14, 1)
+                layoutParams = LinearLayout.LayoutParams(dp(widthDp), dp(heightDp)).apply {
+                    marginEnd = dp(endMarginDp)
                 }
             }
             tv.setOnTouchListener { v, ev ->
@@ -136,10 +163,10 @@ class FloatingClickBubble(
         // Dedicated free-drag handle (clamped strictly to screen bounds)
         val handle = TextView(context).apply {
             text = "⋮⋮"
-            textSize = 15f
+            textSize = 15f * scaleFactor.coerceIn(0.85f, 1.25f)
             gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#9CEAEF"))
-            layoutParams = LinearLayout.LayoutParams(dp(34), dp(56)).apply {
+            setTextColor(Color.parseColor("#94A3B8"))
+            layoutParams = LinearLayout.LayoutParams(dp(26), dp(46)).apply {
                 marginEnd = dp(4)
             }
         }
@@ -162,7 +189,9 @@ class FloatingClickBubble(
                     val maxX = (curDm.widthPixels - pill.width).coerceAtLeast(0)
                     val maxY = (curDm.heightPixels - pill.height).coerceAtLeast(0)
                     params.x = (initialX + (event.rawX - touchX).toInt()).coerceIn(0, maxX)
-                    params.y = (initialY + (event.rawY - touchY).toInt()).coerceIn(dp(24), maxY)
+                    params.y = (initialY + (event.rawY - touchY).toInt()).coerceIn(dp(20), maxY)
+                    lastX = params.x
+                    lastY = params.y
                     try { windowManager.updateViewLayout(pill, params) } catch (_: Exception) { }
                     true
                 }
@@ -170,65 +199,67 @@ class FloatingClickBubble(
             }
         }
 
-        val leftBtn = makeActionCircle("L", "#07BEB8", "#C4FFF9", "#071314", 58) { onLeftClick() }
-        val rightBtn = makeActionCircle("R", "#153639", "#68D8D6", "#C4FFF9", 56) { onRightClick() }
-        val dragBtn = makeActionCircle("Drag", "#11282B", "#68D8D6", "#9CEAEF", 56) { tv ->
+        // Top row: Primary click controls
+        val leftBtn = makeActionButton("L", "#07BEB8", "#5EEAD4", "#041213", 54, 46) { onLeftClick() }
+        val rightBtn = makeActionButton("R", "#1A1E27", "#33FFFFFF", "#F8FAFC", 48, 46) { onRightClick() }
+        val dragBtn = makeActionButton("Hold", "#1A1E27", "#33FFFFFF", "#CBD5E1", 50, 46, endMarginDp = 0) { tv ->
             dragLocked = !dragLocked
-            tv.background = makeCircleBg(
-                if (dragLocked) "#3DCCC7" else "#11282B",
-                if (dragLocked) "#C4FFF9" else "#68D8D6",
-                2
+            tv.background = makePillButtonBg(
+                if (dragLocked) "#F59E0B" else "#1A1E27",
+                if (dragLocked) "#FDE68A" else "#33FFFFFF",
+                14, 1
             )
-            tv.setTextColor(Color.parseColor(if (dragLocked) "#071314" else "#9CEAEF"))
-            tv.text = if (dragLocked) "HOLD" else "Drag"
+            tv.setTextColor(Color.parseColor(if (dragLocked) "#0B0D12" else "#CBD5E1"))
+            tv.text = if (dragLocked) "ON" else "Hold"
             onDragToggle(dragLocked)
         }
-        val pauseBtn = makeActionCircle("Pause", "#1C2A2D", "#9CEAEF", "#C4FFF9", 52) {
+
+        mainRow.addView(handle)
+        mainRow.addView(leftBtn)
+        mainRow.addView(rightBtn)
+        mainRow.addView(dragBtn)
+
+        // Bottom row: Utility + Direct Live Resize (− / +) + Close
+        val pauseBtn = makeActionButton("Pause", "#181C24", "#28FFFFFF", "#94A3B8", 50, 34) {
             onPauseAirMouse()
         }
-        val syncClipBtn = makeActionCircle("Clip", "#11282B", "#68D8D6", "#C4FFF9", 48) {
-            val intent = android.content.Intent(context, ClipboardTrampolineActivity::class.java).apply {
-                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val syncClipBtn = makeActionButton("Clip", "#172536", "#4438BDF8", "#7DD3FC", 42, 34) {
+            val intent = Intent(context, ClipboardTrampolineActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             }
             try {
                 context.startActivity(intent)
             } catch (_: Exception) { }
         }
-        val resizeBtn = makeActionCircle(sizeLabel, "#132B2E", "#07BEB8", "#C4FFF9", 42) {
-            sizeMode = (sizeMode + 1) % 3
-            prefs.edit().putInt("bubble_size_mode", sizeMode).apply()
-            hide()
-            show()
+        val shrinkBtn = makeActionButton("−", "#181C24", "#33FFFFFF", "#E2E8F0", 34, 34) {
+            resizeBy(-0.14f)
         }
-        val closeBtn = TextView(context).apply {
-            text = "×"
-            textSize = 18f
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#A2AEBB"))
-            background = makeCircleBg("#1A1F23", "#40A2AEBB", 1)
-            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
-            setOnClickListener {
-                if (dragLocked) {
-                    dragLocked = false
-                    onDragToggle(false)
-                }
-                hide()
-                onClose()
+        val growBtn = makeActionButton("+", "#181C24", "#33FFFFFF", "#E2E8F0", 34, 34) {
+            resizeBy(+0.14f)
+        }
+        val closeBtn = makeActionButton("×", "#2E1519", "#55EF4444", "#FCA5A5", 34, 34, endMarginDp = 0) {
+            if (dragLocked) {
+                dragLocked = false
+                onDragToggle(false)
             }
+            hide()
+            onClose()
         }
 
-        pill.addView(handle)
-        pill.addView(leftBtn)
-        pill.addView(rightBtn)
-        pill.addView(dragBtn)
-        pill.addView(pauseBtn)
-        pill.addView(syncClipBtn)
-        pill.addView(resizeBtn)
-        pill.addView(closeBtn)
+        utilRow.addView(pauseBtn)
+        utilRow.addView(syncClipBtn)
+        utilRow.addView(shrinkBtn)
+        utilRow.addView(growBtn)
+        utilRow.addView(closeBtn)
+
+        pill.addView(mainRow)
+        pill.addView(utilRow)
 
         try {
             windowManager.addView(pill, params)
             rootView = pill
+            lastX = params.x
+            lastY = params.y
         } catch (_: Exception) {
             rootView = null
         }

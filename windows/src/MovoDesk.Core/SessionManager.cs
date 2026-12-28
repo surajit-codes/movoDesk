@@ -1228,13 +1228,15 @@ public sealed class SessionManager
             var token = cts.Token;
             try
             {
+                const int targetFrameMs = 33; // ~30 FPS frame budget
                 while (!token.IsCancellationRequested)
                 {
                     if (!_captureConsent.AllowScreenPreview)
                     {
                         break;
                     }
-                    byte[]? jpeg = _captureService.CapturePreviewJpeg(maxWidth: 960, quality: 62);
+                    long startTick = Environment.TickCount64;
+                    byte[]? jpeg = _captureService.CapturePreviewJpeg(maxWidth: 1024, quality: 54);
                     if (jpeg is { Length: > 0 })
                     {
                         byte[] frame = new byte[1 + jpeg.Length];
@@ -1242,7 +1244,9 @@ public sealed class SessionManager
                         Buffer.BlockCopy(jpeg, 0, frame, 1, jpeg.Length);
                         await ctx.Sender.SendBinaryAsync(frame, token);
                     }
-                    await Task.Delay(100, token); // ~10 FPS throttled preview
+                    int elapsed = (int)(Environment.TickCount64 - startTick);
+                    int waitMs = Math.Max(4, targetFrameMs - elapsed);
+                    await Task.Delay(waitMs, token);
                 }
             }
             catch (OperationCanceledException) { }

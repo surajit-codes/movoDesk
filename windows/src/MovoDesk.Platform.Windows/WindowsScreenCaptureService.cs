@@ -159,7 +159,10 @@ public sealed class WindowsScreenCaptureService : IScreenCaptureService, IDispos
             OutputPath: dir);
     }
 
-    public byte[]? CapturePreviewJpeg(int maxWidth = 960, long quality = 65)
+    private static readonly ImageCodecInfo? CachedJpegCodec =
+        ImageCodecInfo.GetImageEncoders().FirstOrDefault(c => c.FormatID == ImageFormat.Jpeg.Guid);
+
+    public byte[]? CapturePreviewJpeg(int maxWidth = 1024, long quality = 55)
     {
         try
         {
@@ -172,21 +175,21 @@ public sealed class WindowsScreenCaptureService : IScreenCaptureService, IDispos
             using var resized = new Bitmap(targetW, targetH, PixelFormat.Format24bppRgb);
             using (var g = Graphics.FromImage(resized))
             {
-                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+                g.CompositingQuality = System.Drawing.Drawing2D.CompositingQuality.HighSpeed;
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Low;
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighSpeed;
                 g.DrawImage(full, 0, 0, targetW, targetH);
             }
 
-            ImageCodecInfo? jpegCodec = ImageCodecInfo.GetImageEncoders()
-                .FirstOrDefault(c => c.FormatID == ImageFormat.Jpeg.Guid);
-            if (jpegCodec is null)
+            if (CachedJpegCodec is null)
             {
                 return null;
             }
 
             using var encoderParams = new EncoderParameters(1);
             encoderParams.Param[0] = new EncoderParameter(Encoder.Quality, Math.Clamp(quality, 30L, 90L));
-            using var ms = new MemoryStream();
-            resized.Save(ms, jpegCodec, encoderParams);
+            using var ms = new MemoryStream(65536);
+            resized.Save(ms, CachedJpegCodec, encoderParams);
             return ms.ToArray();
         }
         catch

@@ -722,10 +722,30 @@ class MainActivity : ComponentActivity() {
                                     isBleConnected -> "BLE GATT"
                                     else -> "Bluetooth HID"
                                 }
+                                val shortHost = formatHostDisplayName(wifiSnap.activeHostName)
                                 AlertDialog(
                                     onDismissRequest = { showConnectionManager = false },
-                                    title = { Text("Connected") },
-                                    text = { Text("${wifiSnap.activeHostName?.ifBlank { "Device" } ?: "Device"} • $transport") },
+                                    title = {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            androidx.compose.material3.Icon(
+                                                ActionIcons.PcMirror,
+                                                contentDescription = null,
+                                                tint = androidx.compose.ui.graphics.Color(0xFF2DD4BF),
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                            Text("Connected")
+                                        }
+                                    },
+                                    text = {
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text(shortHost, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                                            Text(
+                                                "$transport • Encrypted wss://",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    },
                                     confirmButton = {
                                         Button(onClick = {
                                             showConnectionManager = false
@@ -750,7 +770,7 @@ class MainActivity : ComponentActivity() {
                                             svc.bleClient.disconnect()
                                             svc.btHidController.stop()
                                             showQrScanner = true
-                                        }) { Text("Switch Device") }
+                                        }) { Text("Switch PC") }
                                     }
                                 )
                             }
@@ -773,27 +793,63 @@ class MainActivity : ComponentActivity() {
                                             ClipboardHistoryStore.resetSyncHash()
                                             svc.sessionClient.disconnect()
                                             showQrScanner = true
-                                        }) { Text("Pair Another PC") }
+                                        }) { Text("Scan QR") }
                                     }
                                 )
                             }
 
                             else -> {
                                 val firstSaved = pairedHosts.firstOrNull()
+                                val shortSaved = firstSaved?.let { formatHostDisplayName(it.hostName) }
                                 AlertDialog(
                                     onDismissRequest = { showConnectionManager = false },
-                                    title = { Text("Pair PC") },
+                                    title = {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            androidx.compose.material3.Icon(
+                                                ActionIcons.QrScan,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                            Text("Pair Windows PC")
+                                        }
+                                    },
                                     text = {
-                                        Text(
-                                            if (firstSaved != null) "Not connected. Reconnect to ${firstSaved.hostName} or scan a new QR code."
-                                            else "Not connected. Scan the QR code shown on MovoDesk Desktop."
-                                        )
+                                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            Text(
+                                                if (shortSaved != null) "Not connected. Reconnect to your saved PC or scan a new QR code."
+                                                else "Scan the QR code displayed on MovoDesk Desktop to pair securely.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            if (shortSaved != null) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                    ) {
+                                                        androidx.compose.material3.Icon(
+                                                            ActionIcons.PcMirror,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                        Text(shortSaved, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                                    }
+                                                }
+                                            }
+                                        }
                                     },
                                     confirmButton = {
                                         Button(onClick = {
                                             showConnectionManager = false
                                             cameraPermLauncher.launch(Manifest.permission.CAMERA)
-                                        }) { Text("Pair New PC / Scan QR") }
+                                        }) { Text("Scan QR") }
                                     },
                                     dismissButton = {
                                         if (firstSaved != null) {
@@ -801,7 +857,7 @@ class MainActivity : ComponentActivity() {
                                                 showConnectionManager = false
                                                 ClipboardHistoryStore.resetSyncHash()
                                                 svc.sessionClient.connectPairedHost(firstSaved)
-                                            }) { Text("Connect to ${firstSaved.hostName}") }
+                                            }) { Text("Reconnect") }
                                         }
                                     }
                                 )
@@ -864,6 +920,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun autoSyncClipboardIfChanged() {
+        val prefs = getSharedPreferences("movodesk_ui_prefs", Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("auto_sync_clipboard", false)) return
         val svc = boundService ?: return
         if (svc.sessionClient.snapshot.value.state != SessionState.AUTHENTICATED) return
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return
@@ -977,8 +1035,17 @@ private fun MovoDeskShell(
         "Set" to NavIcons.Settings
     )
     var selectedTab by remember { mutableIntStateOf(if (pairedHosts.isEmpty()) 5 else 0) }
-    BackHandler(enabled = !guestSlidesOnly && selectedTab != 0) {
-        selectedTab = 0
+    val tabHistory = remember { androidx.compose.runtime.mutableStateListOf<Int>() }
+    val navigateToTab: (Int) -> Unit = { target ->
+        if (target != selectedTab) {
+            tabHistory.remove(target)
+            tabHistory.add(selectedTab)
+            if (tabHistory.size > 8) tabHistory.removeAt(0)
+            selectedTab = target
+        }
+    }
+    BackHandler(enabled = !guestSlidesOnly && tabHistory.isNotEmpty()) {
+        selectedTab = tabHistory.removeAt(tabHistory.lastIndex)
     }
     var airMouseEnabled by remember { mutableStateOf(externalAirMouseEnabled) }
     LaunchedEffect(externalAirMouseEnabled) {
@@ -1081,7 +1148,7 @@ private fun MovoDeskShell(
                         onExternalAirMouseChanged(next)
                         if (next) {
                             service.airProcessor.resetCalibration()
-                            selectedTab = 2
+                            navigateToTab(2)
                         }
                     }
                 )
@@ -1215,7 +1282,7 @@ private fun MovoDeskShell(
                         modifier = Modifier
                             .size(30.dp)
                             .clip(CircleShape)
-                            .clickable { selectedTab = 5 },
+                            .clickable { navigateToTab(5) },
                         contentAlignment = Alignment.Center
                     ) {
                         Box(modifier = Modifier.size(9.dp).clip(CircleShape).background(statusDotColor))
@@ -1236,7 +1303,7 @@ private fun MovoDeskShell(
                                         if (selected) MovoGlassActive.copy(alpha = 0.24f)
                                         else androidx.compose.ui.graphics.Color.Transparent
                                     )
-                                    .clickable { selectedTab = idx },
+                                    .clickable { navigateToTab(idx) },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
@@ -1320,6 +1387,31 @@ private fun MovoDeskShell(
                                 tint = MovoSecondary,
                                 modifier = Modifier.size(18.dp)
                             )
+                        }
+                        if (isAnyConnected) {
+                            Surface(
+                                color = androidx.compose.ui.graphics.Color(0x2AEF4444),
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clickable {
+                                        airMouseEnabled = false
+                                        ClipboardHistoryStore.resetSyncHash()
+                                        sessionClient.disconnect()
+                                        bleClient.disconnect()
+                                        service.btHidController.stop()
+                                        android.widget.Toast.makeText(context, "Disconnected", android.widget.Toast.LENGTH_SHORT).show()
+                                    }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        ActionIcons.Disconnect,
+                                        contentDescription = "Disconnect",
+                                        tint = androidx.compose.ui.graphics.Color(0xFFF87171),
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
                         }
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceVariant,
@@ -1431,7 +1523,7 @@ private fun MovoDeskShell(
                                             if (selected) MovoGlassActive.copy(alpha = 0.22f)
                                             else androidx.compose.ui.graphics.Color.Transparent
                                         )
-                                        .clickable { selectedTab = idx }
+                                        .clickable { navigateToTab(idx) }
                                         .padding(vertical = 8.dp, horizontal = 2.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -1554,19 +1646,57 @@ private fun SettingsConnectScreen(
             }
         }
 
-        // Hero QR Scan + Reconnect Now
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Hero QR Scan + Open Disconnect / Reconnect
+        val isSettingsConnected = snapshot.state == SessionState.AUTHENTICATED
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(
-                modifier = Modifier.weight(1.4f).height(52.dp),
-                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.weight(1.35f).height(54.dp),
+                shape = RoundedCornerShape(16.dp),
                 onClick = onScanQrClick
-            ) { Text("Scan Pairing QR", fontWeight = FontWeight.SemiBold) }
-            OutlinedButton(
-                modifier = Modifier.weight(1f).height(52.dp),
-                shape = RoundedCornerShape(14.dp),
-                enabled = pairedHosts.isNotEmpty(),
-                onClick = { pairedHosts.firstOrNull()?.let { sessionClient.connectPairedHost(it) } }
-            ) { Text("Reconnect") }
+            ) {
+                androidx.compose.material3.Icon(
+                    ActionIcons.QrScan,
+                    contentDescription = null,
+                    modifier = Modifier.size(19.dp)
+                )
+                androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp))
+                Text("Scan QR", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            }
+            if (isSettingsConnected) {
+                OutlinedButton(
+                    modifier = Modifier.weight(1.1f).height(54.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, androidx.compose.ui.graphics.Color(0x88EF4444)),
+                    onClick = {
+                        ClipboardHistoryStore.resetSyncHash()
+                        sessionClient.disconnect()
+                    }
+                ) {
+                    androidx.compose.material3.Icon(
+                        ActionIcons.Disconnect,
+                        contentDescription = null,
+                        tint = androidx.compose.ui.graphics.Color(0xFFF87171),
+                        modifier = Modifier.size(17.dp)
+                    )
+                    androidx.compose.foundation.layout.Spacer(Modifier.size(6.dp))
+                    Text("Disconnect", fontSize = 13.sp, color = androidx.compose.ui.graphics.Color(0xFFF87171))
+                }
+            } else {
+                OutlinedButton(
+                    modifier = Modifier.weight(1.1f).height(54.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    enabled = pairedHosts.isNotEmpty(),
+                    onClick = { pairedHosts.firstOrNull()?.let { sessionClient.connectPairedHost(it) } }
+                ) {
+                    androidx.compose.material3.Icon(
+                        ActionIcons.Reconnect,
+                        contentDescription = null,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    androidx.compose.foundation.layout.Spacer(Modifier.size(6.dp))
+                    Text("Reconnect", fontSize = 13.sp)
+                }
+            }
         }
         (qrError ?: localError)?.let {
             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
@@ -1588,54 +1718,143 @@ private fun SettingsConnectScreen(
             }
         }
 
-        // Send Photos / Videos / Files (LAN only — multi-select sequential streaming)
+        // Send Photos / Videos / Files, Mirror & Mic (Modern Icon Cards)
+        val settingsCtx = androidx.compose.ui.platform.LocalContext.current
         SettingsCard("FILES, MIRROR & MIC") {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onSendFilesClick, modifier = Modifier.weight(1f)) {
-                    Text("Send Media", fontSize = 12.sp)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(
+                    onClick = onSendFilesClick,
+                    shape = RoundedCornerShape(14.dp),
+                    color = androidx.compose.ui.graphics.Color(0x2238BDF8),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(vertical = 14.dp, horizontal = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        androidx.compose.material3.Icon(ActionIcons.Media, contentDescription = null, tint = androidx.compose.ui.graphics.Color(0xFF38BDF8), modifier = Modifier.size(22.dp))
+                        Text("Send Media", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
-                OutlinedButton(onClick = onSendAnyFilesClick, modifier = Modifier.weight(1f)) {
-                    Text("Send Files", fontSize = 12.sp)
+                Surface(
+                    onClick = onSendAnyFilesClick,
+                    shape = RoundedCornerShape(14.dp),
+                    color = androidx.compose.ui.graphics.Color(0x2222C55E),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(vertical = 14.dp, horizontal = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        androidx.compose.material3.Icon(ActionIcons.Folder, contentDescription = null, tint = androidx.compose.ui.graphics.Color(0xFF4ADE80), modifier = Modifier.size(22.dp))
+                        Text("Send Files", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(
                     onClick = onOpenFullFiles,
+                    shape = RoundedCornerShape(14.dp),
+                    color = androidx.compose.ui.graphics.Color(0x22A855F7),
                     modifier = Modifier.weight(1f)
-                ) { Text("Browse PC", fontSize = 12.sp) }
-                OutlinedButton(
+                ) {
+                    Column(
+                        modifier = Modifier.padding(vertical = 14.dp, horizontal = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        androidx.compose.material3.Icon(ActionIcons.Folder, contentDescription = null, tint = androidx.compose.ui.graphics.Color(0xFFC084FC), modifier = Modifier.size(22.dp))
+                        Text("Browse PC", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                Surface(
                     onClick = onOpenFullMirror,
+                    shape = RoundedCornerShape(14.dp),
+                    color = androidx.compose.ui.graphics.Color(0x22F59E0B),
                     modifier = Modifier.weight(1f)
-                ) { Text("PC Mirror", fontSize = 12.sp) }
+                ) {
+                    Column(
+                        modifier = Modifier.padding(vertical = 14.dp, horizontal = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        androidx.compose.material3.Icon(ActionIcons.PcMirror, contentDescription = null, tint = androidx.compose.ui.graphics.Color(0xFFFBBF24), modifier = Modifier.size(22.dp))
+                        Text("PC Mirror", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
-            OutlinedButton(
+            Surface(
                 onClick = onMirrorPhoneToPc,
+                shape = RoundedCornerShape(14.dp),
+                color = if (PhoneMirrorService.isRunning) androidx.compose.ui.graphics.Color(0x33EF4444) else androidx.compose.ui.graphics.Color(0x22EC4899),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    if (PhoneMirrorService.isRunning) "Stop Mirroring Phone to PC" else "Mirror Phone Screen to PC",
-                    fontSize = 12.sp
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    androidx.compose.material3.Icon(
+                        ActionIcons.PhoneMirror,
+                        contentDescription = null,
+                        tint = if (PhoneMirrorService.isRunning) androidx.compose.ui.graphics.Color(0xFFF87171) else androidx.compose.ui.graphics.Color(0xFFF472B6),
+                        modifier = Modifier.size(20.dp)
+                    )
+                    androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp))
+                    Text(
+                        if (PhoneMirrorService.isRunning) "Stop Mirroring Phone to PC" else "Mirror Phone Screen to PC",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
-            Text("Mic Source", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                androidx.compose.material3.Icon(ActionIcons.Mic, contentDescription = null, tint = androidx.compose.ui.graphics.Color(0xFF4ADE80), modifier = Modifier.size(16.dp))
+                Text("Mic Source", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("Phone", "PC", "TV").forEach { src ->
                     FilterChip(
                         selected = micSource == src,
                         onClick = { onSelectMicSource(src) },
-                        label = { Text(src, fontSize = 11.sp) }
+                        label = { Text(src, fontSize = 11.5.sp) }
                     )
                 }
             }
             Text(
                 when (micSource) {
                     "Phone" -> "Uses Android speech-to-text to dictate into your active PC/TV field."
-                    "TV" -> "Sends AC Search / Voice trigger over BT HID or Wi-Fi (raw TV mic audio cannot stream back over BT HID)."
+                    "TV" -> "Sends AC Search / Voice trigger over BT HID or Wi-Fi."
                     else -> "Toggles Windows PC microphone mute via Core Audio."
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            // Opt-in auto-sync clipboard switch (default OFF to stop connect toast spam)
+            val uiPrefs = remember { settingsCtx.getSharedPreferences("movodesk_ui_prefs", Context.MODE_PRIVATE) }
+            var autoSyncClip by remember { mutableStateOf(uiPrefs.getBoolean("auto_sync_clipboard", false)) }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                    androidx.compose.material3.Icon(ActionIcons.Clipboard, contentDescription = null, tint = androidx.compose.ui.graphics.Color(0xFF60A5FA), modifier = Modifier.size(18.dp))
+                    Column {
+                        Text("Auto-sync clipboard", fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                        Text("Push phone copy to PC on app focus", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                Switch(
+                    checked = autoSyncClip,
+                    onCheckedChange = {
+                        autoSyncClip = it
+                        uiPrefs.edit().putBoolean("auto_sync_clipboard", it).apply()
+                    }
+                )
+            }
             snapshot.uploadProgress?.let { frac ->
                 androidx.compose.material3.LinearProgressIndicator(
                     progress = { frac.coerceIn(0f, 1f) },
@@ -1648,6 +1867,63 @@ private fun SettingsConnectScreen(
             }
             snapshot.fileTransferStatus?.let {
                 Text(it, style = MaterialTheme.typography.labelSmall, color = MovoSecondary)
+            }
+        }
+
+        // Visual Themes Selector (Directly below Files, Mirror & Mic)
+        SettingsCard("APPEARANCE & THEMES") {
+            val themeSwatches = listOf(
+                Triple("Glass Teal", androidx.compose.ui.graphics.Color(0xFF071314), androidx.compose.ui.graphics.Color(0xFF07BEB8)),
+                Triple("Glass Light", androidx.compose.ui.graphics.Color(0xFFF1F5F9), androidx.compose.ui.graphics.Color(0xFF059690)),
+                Triple("Obsidian", androidx.compose.ui.graphics.Color(0xFF050507), androidx.compose.ui.graphics.Color(0xFF38BDF8)),
+                Triple("Coral Slate", androidx.compose.ui.graphics.Color(0xFF1D1B22), androidx.compose.ui.graphics.Color(0xFFFFA69E))
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                themeSwatches.chunked(2).forEach { rowItems ->
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        rowItems.forEach { (name, bgCol, accCol) ->
+                            val selected = themeName == name
+                            Surface(
+                                onClick = { onSelectTheme(name) },
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                                border = androidx.compose.foundation.BorderStroke(
+                                    width = if (selected) 1.5.dp else 1.dp,
+                                    color = if (selected) accCol else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                ),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(androidx.compose.foundation.shape.CircleShape)
+                                            .background(bgCol)
+                                            .border(1.dp, androidx.compose.ui.graphics.Color(0x44FFFFFF), androidx.compose.foundation.shape.CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(12.dp)
+                                                .clip(androidx.compose.foundation.shape.CircleShape)
+                                                .background(accCol)
+                                        )
+                                    }
+                                    Text(
+                                        name,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -1681,24 +1957,79 @@ private fun SettingsConnectScreen(
             }
         }
 
-        // Paired PCs
+        // Paired PCs (Graphical Desktop Cards — no ugly raw UUID strings)
         SettingsCard("PAIRED DEVICES") {
             if (pairedHosts.isEmpty()) {
-                Text("No paired PCs yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("No paired PCs yet. Tap Scan QR above to add one.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
                 pairedHosts.forEach { host ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    val displayName = formatHostDisplayName(host.hostName)
+                    val isThisActive = snapshot.state == SessionState.AUTHENTICATED &&
+                        (snapshot.activeHostName == host.hostName || pairedHosts.size == 1)
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        shape = RoundedCornerShape(16.dp),
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            if (isThisActive) androidx.compose.ui.graphics.Color(0xFF07BEB8) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column {
-                            Text(host.hostName, fontWeight = FontWeight.SemiBold)
-                            Text(host.endpoint, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Button(onClick = { sessionClient.connectPairedHost(host) }) { Text("Connect") }
-                            OutlinedButton(onClick = { onRemoveHost(host.hostId) }) { Text("Forget") }
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (isThisActive) androidx.compose.ui.graphics.Color(0x2807BEB8) else androidx.compose.ui.graphics.Color(0x2064748B)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    androidx.compose.material3.Icon(
+                                        ActionIcons.PcMirror,
+                                        contentDescription = "Windows PC",
+                                        tint = if (isThisActive) androidx.compose.ui.graphics.Color(0xFF2DD4BF) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(displayName, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1)
+                                    Text(
+                                        if (isThisActive) "Connected • Local Wi-Fi" else host.endpoint.substringBefore("/"),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isThisActive) androidx.compose.ui.graphics.Color(0xFF2DD4BF) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (isThisActive) {
+                                    Button(
+                                        onClick = {
+                                            ClipboardHistoryStore.resetSyncHash()
+                                            sessionClient.disconnect()
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                            containerColor = androidx.compose.ui.graphics.Color(0x33EF4444),
+                                            contentColor = androidx.compose.ui.graphics.Color(0xFFF87171)
+                                        ),
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("Disconnect", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                                } else {
+                                    Button(
+                                        onClick = { sessionClient.connectPairedHost(host) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("Connect", fontSize = 12.sp) }
+                                }
+                                OutlinedButton(
+                                    onClick = { onRemoveHost(host.hostId) },
+                                    shape = RoundedCornerShape(10.dp)
+                                ) { Text("Forget", fontSize = 12.sp) }
+                            }
                         }
                     }
                 }
@@ -1732,18 +2063,48 @@ private fun SettingsConnectScreen(
             }
         }
 
-        // Windows Cursor Overlay
-        SettingsCard("CURSOR OVERLAY (WINDOWS PNG)") {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("system" to "System", "aero" to "Aero", "crosshair" to "Crosshair", "dot" to "Dot").forEach { (id, label) ->
-                    FilterChip(selected = cursorStyle == id, onClick = { onSelectCursorStyle(id) }, label = { Text(label) })
+        // Windows Cursor Overlay (Graphical Icon Cards)
+        SettingsCard("CURSOR OVERLAY") {
+            val cursorOptions = listOf(
+                Triple("system", "System", ActionIcons.CursorSystem),
+                Triple("aero", "Aero", ActionIcons.CursorAero),
+                Triple("crosshair", "Cross", ActionIcons.CursorCrosshair),
+                Triple("dot", "Dot", ActionIcons.CursorDot)
+            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                cursorOptions.forEach { (id, label, icon) ->
+                    val active = cursorStyle == id
+                    Surface(
+                        onClick = { onSelectCursorStyle(id) },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (active) androidx.compose.ui.graphics.Color(0x2807BEB8) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        border = androidx.compose.foundation.BorderStroke(
+                            width = if (active) 1.5.dp else 1.dp,
+                            color = if (active) androidx.compose.ui.graphics.Color(0xFF07BEB8) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                        ),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(vertical = 12.dp, horizontal = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            androidx.compose.material3.Icon(
+                                icon,
+                                contentDescription = label,
+                                tint = if (active) androidx.compose.ui.graphics.Color(0xFF2DD4BF) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Text(
+                                label,
+                                fontSize = 11.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (active) androidx.compose.ui.graphics.Color(0xFF2DD4BF) else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
             }
-            Text(
-                "Renders a click-through PNG overlay on Windows. Custom PNG images can be loaded in Windows Settings.",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
         }
 
         // Background Air Mouse Clicking
@@ -1799,54 +2160,89 @@ private fun SettingsConnectScreen(
             )
         }
 
-        // Honest Gamepad / XInput compatibility note
-        SettingsCard("GAMEPAD & XINPUT") {
-            Text(
-                "Works out-of-the-box for PC games via Keyboard+Mouse emulation (WASD, Mouse Look, LMB/RMB, Space, Shift, Ctrl, R, E, G, 1–4). Analog Xbox XInput emulation requires an optional virtual driver (ViGEmBus) not bundled with MovoDesk.",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-
-        // Themes Selector
-        SettingsCard("THEMES") {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                AvailableThemes.take(2).forEach { t ->
-                    FilterChip(selected = themeName == t, onClick = { onSelectTheme(t) }, label = { Text(t, fontSize = 11.sp) })
+        // Game Features (separate section)
+        SettingsCard("GAME FEATURES") {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(
+                    modifier = Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(androidx.compose.ui.graphics.Color(0x22A855F7)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    androidx.compose.material3.Icon(NavIcons.Gamepad, contentDescription = null, tint = androidx.compose.ui.graphics.Color(0xFFC084FC), modifier = Modifier.size(20.dp))
+                }
+                Column {
+                    Text("Keyboard + Mouse FPS Emulation", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text("WASD, Mouse Look, Space, Shift, Ctrl, 1–4 active", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                AvailableThemes.drop(2).forEach { t ->
-                    FilterChip(selected = themeName == t, onClick = { onSelectTheme(t) }, label = { Text(t, fontSize = 11.sp) })
+            Text(
+                "Analog Xbox XInput requires an optional ViGEmBus driver on Windows.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        // Coming Soon (separate concise pill chips)
+        SettingsCard("COMING SOON") {
+            val roadmap = listOf("Multi-PC KVM", "Stream Deck Profiles", "UWB / DJ Modes", "macOS & iOS")
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                roadmap.chunked(2).forEach { pair ->
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        pair.forEach { item ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    item,
+                                    fontSize = 11.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        // Honest Labs / Future Roadmap card (no fake implementations)
-        SettingsCard("LABS / FUTURE (NOT YET ACTIVE)") {
-            Text(
-                "Planned research items — not active or simulated in this build:\n" +
-                    "• Multi-PC KVM cursor handoff\n" +
-                    "• Per-app Stream Deck pad profiles\n" +
-                    "• UWB / EMG / OCR / DJ / Co-op input modes\n" +
-                    "• Native macOS, iOS & Smart TV receivers",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-
-        // Privacy & Diagnostics
-        SettingsCard("PRIVACY & DIAGNOSTICS") {
-            Text("Local-only • Zero cloud backend • No account required", style = MaterialTheme.typography.bodySmall, color = MovoSecondary)
-            Text("Status: ${when { btHidEnabled -> btHidStatus; useBleTransport -> bleStatus; else -> snapshot.statusMessage }}", style = MaterialTheme.typography.bodySmall)
-            Text("RTT: ${snapshot.lastRttMs?.let { "$it ms" } ?: "—"} • Device: $deviceName ($deviceId)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("Permissions: Camera (QR only), Bluetooth (BLE/HID), Overlay (optional bubble), Notifications (background service).", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(
-                "Android blocks background apps from reading copies silently; use the Sync Clip button on the overlay/notification or switch back to MovoDesk to push Phone -> PC clips.",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text("Build Dec28-v3", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+        // Privacy & Security (clean concise icon rows)
+        SettingsCard("PRIVACY & SECURITY") {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(
+                    modifier = Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(androidx.compose.ui.graphics.Color(0x2222C55E)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    androidx.compose.material3.Icon(ActionIcons.Shield, contentDescription = null, tint = androidx.compose.ui.graphics.Color(0xFF4ADE80), modifier = Modifier.size(19.dp))
+                }
+                Column {
+                    Text("100% Local LAN • Zero Cloud", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "RTT: ${snapshot.lastRttMs?.let { "$it ms" } ?: "—"} • ${snapshot.statusMessage}",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            if (snapshot.state == SessionState.AUTHENTICATED) {
+                OutlinedButton(
+                    onClick = { sessionClient.disconnect() },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    androidx.compose.material3.Icon(ActionIcons.Disconnect, contentDescription = null, tint = androidx.compose.ui.graphics.Color(0xFFF87171), modifier = Modifier.size(17.dp))
+                    androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp))
+                    Text("Disconnect Active Session", color = androidx.compose.ui.graphics.Color(0xFFF87171), fontSize = 12.5.sp)
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(deviceName, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Build v4.2", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+            }
         }
 
         TextButton(onClick = { showAdvanced = !showAdvanced }) {
@@ -1911,6 +2307,19 @@ private fun SettingsCard(title: String, content: @Composable () -> Unit) {
             Text(title, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.secondary)
             content()
         }
+    }
+}
+
+private fun formatHostDisplayName(raw: String?): String {
+    val clean = raw?.trim().orEmpty()
+    if (clean.isBlank()) return "Windows PC"
+    return if (clean.startsWith("win-", ignoreCase = true) && clean.length > 16) {
+        val hex = clean.removePrefix("win-").removePrefix("WIN-")
+        "Windows PC • ${hex.take(4)}…${hex.takeLast(4)}"
+    } else if (clean.length > 26) {
+        "${clean.take(12)}…${clean.takeLast(6)}"
+    } else {
+        clean
     }
 }
 

@@ -1,18 +1,22 @@
 <Application x:Class="MovoDesk.Desktop.App"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             ThemeMode="Dark"
              StartupUri="MainWindow.xaml">
     <Application.Resources>
-        <SolidColorBrush x:Key="BgBrush" Color="#071314" />
-        <SolidColorBrush x:Key="SidebarBrush" Color="#0A181A" />
-        <SolidColorBrush x:Key="SurfaceBrush" Color="#0E2022" />
-        <SolidColorBrush x:Key="SurfaceAltBrush" Color="#132B2E" />
-        <SolidColorBrush x:Key="BorderHairline" Color="#289CEAEF" />
-        <SolidColorBrush x:Key="TextPrimaryBrush" Color="#E6FFFC" />
-        <SolidColorBrush x:Key="TextMutedBrush" Color="#7DBAC0" />
+        <!-- UI v4.1 Default Theme: Pure OLED Dark + Neutral Surfaces + Vivid Accents (NO ThemeMode bleed) -->
+        <SolidColorBrush x:Key="BgBrush" Color="#050507" />
+        <SolidColorBrush x:Key="SidebarBrush" Color="#090A0D" />
+        <SolidColorBrush x:Key="SurfaceBrush" Color="#101218" />
+        <SolidColorBrush x:Key="SurfaceAltBrush" Color="#171A22" />
+        <SolidColorBrush x:Key="BorderHairline" Color="#1FFFFFFF" />
+        <SolidColorBrush x:Key="TextPrimaryBrush" Color="#F8FAFC" />
+        <SolidColorBrush x:Key="TextMutedBrush" Color="#94A3B8" />
         <SolidColorBrush x:Key="AccentBrush" Color="#07BEB8" />
+        <SolidColorBrush x:Key="AccentSoftBrush" Color="#2007BEB8" />
         <SolidColorBrush x:Key="AccentTextBrush" Color="#041213" />
-        <SolidColorBrush x:Key="HoverBrush" Color="#18383C" />
+        <SolidColorBrush x:Key="HoverBrush" Color="#20242E" />
+        <SolidColorBrush x:Key="DangerSoftBrush" Color="#2A1418" />
+        <SolidColorBrush x:Key="TableHeaderBrush" Color="#14171F" />
+        <SolidColorBrush x:Key="RowAltBrush" Color="#0BFFFFFF" />
     </Application.Resources>
 </Application>

@@ -251,7 +251,7 @@ public partial class MainWindow : Window
             ConsentCardBorder.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(7, 190, 184));
         });
 
-        CertFingerprintText.Text = $"TLS Cert SHA-256: {_hostIdentity.CertificateSha256Base64Url}";
+        CertFingerprintText.Text = _hostIdentity.CertificateSha256Base64Url;
         UipiStatusText.Text = UipiDetector.IsCurrentProcessElevated()
             ? "Privilege Mode: Elevated (Administrator)"
             : "Privilege Mode: Standard user (recommended; elevated windows report UIPI_BLOCKED)";
@@ -588,8 +588,8 @@ public partial class MainWindow : Window
         var pngQr = new PngByteQRCode(data);
         byte[] bytes = pngQr.GetGraphic(
             pixelsPerModule: 8,
-            darkColorRgba: [196, 255, 249, 255],
-            lightColorRgba: [7, 19, 20, 255]);
+            darkColorRgba: [248, 250, 252, 255],
+            lightColorRgba: [5, 5, 7, 255]);
 
         var image = new BitmapImage();
         using var ms = new MemoryStream(bytes);
@@ -662,6 +662,8 @@ public partial class MainWindow : Window
     private void OnFileSearchChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
     {
         _activeFileQuery = FileSearchBox?.Text?.Trim() ?? "";
+        if (FileSearchPlaceholder is not null)
+            FileSearchPlaceholder.Visibility = string.IsNullOrEmpty(FileSearchBox?.Text) ? Visibility.Visible : Visibility.Collapsed;
         if (IsLoaded) RefreshFilesHub();
     }
 
@@ -672,9 +674,16 @@ public partial class MainWindow : Window
             _activeFileSort = sort;
             var active = (Style)FindResource("AccentButton");
             var ghost = (Style)FindResource("GhostButton");
+            var accent = (System.Windows.Media.Brush)FindResource("AccentBrush");
             SortDateBtn.Style = sort == "Date" ? active : ghost;
+            SortDateBtn.Background = sort == "Date" ? accent : System.Windows.Media.Brushes.Transparent;
+            SortDateBtn.BorderThickness = new Thickness(0);
             SortNameBtn.Style = sort == "Name" ? active : ghost;
+            SortNameBtn.Background = sort == "Name" ? accent : System.Windows.Media.Brushes.Transparent;
+            SortNameBtn.BorderThickness = new Thickness(0);
             SortSizeBtn.Style = sort == "Size" ? active : ghost;
+            SortSizeBtn.Background = sort == "Size" ? accent : System.Windows.Media.Brushes.Transparent;
+            SortSizeBtn.BorderThickness = new Thickness(0);
             if (IsLoaded) RefreshFilesHub();
         }
     }
@@ -685,20 +694,45 @@ public partial class MainWindow : Window
         {
             _activeFileView = mode;
             ReceivedFilesGridScroll.Visibility = mode == "Grid" ? Visibility.Visible : Visibility.Collapsed;
+            ReceivedFilesTableBorder.Visibility = mode == "List" ? Visibility.Visible : Visibility.Collapsed;
             ReceivedFilesListBox.Visibility = mode == "List" ? Visibility.Visible : Visibility.Collapsed;
-            ViewGridBtn.Style = (Style)FindResource(mode == "Grid" ? "AccentButton" : "GhostButton");
-            ViewListBtn.Style = (Style)FindResource(mode == "List" ? "AccentButton" : "GhostButton");
+            var active = (Style)FindResource("AccentButton");
+            var ghost = (Style)FindResource("GhostButton");
+            var accent = (System.Windows.Media.Brush)FindResource("AccentBrush");
+            ViewGridBtn.Style = mode == "Grid" ? active : ghost;
+            ViewGridBtn.Background = mode == "Grid" ? accent : System.Windows.Media.Brushes.Transparent;
+            ViewGridBtn.BorderThickness = new Thickness(0);
+            ViewListBtn.Style = mode == "List" ? active : ghost;
+            ViewListBtn.Background = mode == "List" ? accent : System.Windows.Media.Brushes.Transparent;
+            ViewListBtn.BorderThickness = new Thickness(0);
         }
     }
 
-    private sealed record ReceivedFileViewModel(
-        string Name,
-        string RelativePath,
-        string Category,
-        string SizeText,
-        string DateText,
-        string Badge,
-        ImageSource? Thumbnail);
+    private sealed class ReceivedFileViewModel : INotifyPropertyChanged
+    {
+        private ImageSource? _thumbnail;
+        public required string Name { get; init; }
+        public required string RelativePath { get; init; }
+        public required string Category { get; init; }
+        public required string SizeText { get; init; }
+        public required string DateText { get; init; }
+        public required string Badge { get; init; }
+        public ImageSource? Thumbnail
+        {
+            get => _thumbnail;
+            set
+            {
+                if (!ReferenceEquals(_thumbnail, value))
+                {
+                    _thumbnail = value;
+                    PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Thumbnail)));
+                }
+            }
+        }
+        public event PropertyChangedEventHandler? PropertyChanged;
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, ImageSource> _photoThumbCache = new(StringComparer.OrdinalIgnoreCase);
 
     private void ShowPage(string page)
     {
@@ -987,6 +1021,7 @@ public partial class MainWindow : Window
         PhonePermRequestBtn.Visibility = ready ? Visibility.Collapsed : Visibility.Visible;
         PhoneBrowseToolbar.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
         PhoneFolderTabs.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
+        PhoneFilesTableBorder.Visibility = ready && _phoneViewMode == "List" ? Visibility.Visible : Visibility.Collapsed;
         PhoneFilesDataGrid.Visibility = ready && _phoneViewMode == "List" ? Visibility.Visible : Visibility.Collapsed;
         PhoneFilesGridScroll.Visibility = ready && _phoneViewMode == "Grid" ? Visibility.Visible : Visibility.Collapsed;
         if (!ready)
@@ -1036,6 +1071,8 @@ public partial class MainWindow : Window
     private void OnPhoneSearchChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
     {
         _phoneSearch = PhoneSearchBox.Text.Trim();
+        if (PhoneSearchPlaceholder is not null)
+            PhoneSearchPlaceholder.Visibility = string.IsNullOrEmpty(PhoneSearchBox.Text) ? Visibility.Visible : Visibility.Collapsed;
         ApplyPhoneFilter();
     }
 
@@ -1231,16 +1268,29 @@ public partial class MainWindow : Window
         {
             var active = (Style)FindResource("AccentButton");
             var ghost = (Style)FindResource("GhostButton");
-            ThemeTealBtn.Style = theme == "TealDark" ? active : ghost;
-            ThemeOledBtn.Style = theme == "SlateOled" ? active : ghost;
-            ThemeLightBtn.Style = theme == "CleanLight" ? active : ghost;
-            ApplyTheme(theme);
+            bool isLight = theme == "CleanLight";
+            ThemeOledBtn.Style = isLight ? ghost : active;
+            ThemeOledBtn.Background = isLight ? System.Windows.Media.Brushes.Transparent : (System.Windows.Media.Brush)FindResource("AccentBrush");
+            ThemeOledBtn.BorderThickness = new Thickness(0);
+            ThemeLightBtn.Style = isLight ? active : ghost;
+            ThemeLightBtn.Background = isLight ? (System.Windows.Media.Brush)FindResource("AccentBrush") : System.Windows.Media.Brushes.Transparent;
+            ThemeLightBtn.BorderThickness = new Thickness(0);
+            ApplyTheme(isLight ? "CleanLight" : "SlateOled");
             try
             {
                 string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MovoDesk");
                 Directory.CreateDirectory(dir);
-                File.WriteAllText(Path.Combine(dir, "theme.txt"), theme);
+                File.WriteAllText(Path.Combine(dir, "theme.txt"), isLight ? "CleanLight" : "SlateOled");
             }
+            catch { }
+        }
+    }
+
+    private void OnCopyFirewallCmdClick(object sender, RoutedEventArgs e)
+    {
+        if (!string.IsNullOrWhiteSpace(FirewallCmdBox.Text))
+        {
+            try { System.Windows.Clipboard.SetText(FirewallCmdBox.Text); }
             catch { }
         }
     }
@@ -1255,42 +1305,37 @@ public partial class MainWindow : Window
 
         if (isLight)
         {
-            res["BgBrush"] = B("#F2F6F6");
-            res["SidebarBrush"] = B("#E8EFEF");
+            res["BgBrush"] = B("#F1F5F9");
+            res["SidebarBrush"] = B("#FFFFFF");
             res["SurfaceBrush"] = B("#FFFFFF");
-            res["SurfaceAltBrush"] = B("#E3ECEC");
-            res["BorderHairline"] = B("#260B1F21");
-            res["TextPrimaryBrush"] = B("#0B1F21");
-            res["TextMutedBrush"] = B("#476266");
+            res["SurfaceAltBrush"] = B("#E8EEF5");
+            res["BorderHairline"] = B("#1F0F172A");
+            res["TextPrimaryBrush"] = B("#0F172A");
+            res["TextMutedBrush"] = B("#475569");
             res["AccentBrush"] = B("#059690");
+            res["AccentSoftBrush"] = B("#1A059690");
             res["AccentTextBrush"] = B("#FFFFFF");
-            res["HoverBrush"] = B("#D5E5E5");
-        }
-        else if (theme == "SlateOled")
-        {
-            res["BgBrush"] = B("#050709");
-            res["SidebarBrush"] = B("#090C10");
-            res["SurfaceBrush"] = B("#0F141A");
-            res["SurfaceAltBrush"] = B("#161D26");
-            res["BorderHairline"] = B("#269CEAEF");
-            res["TextPrimaryBrush"] = B("#E6FFFC");
-            res["TextMutedBrush"] = B("#8FA3B0");
-            res["AccentBrush"] = B("#07BEB8");
-            res["AccentTextBrush"] = B("#041213");
-            res["HoverBrush"] = B("#1D2631");
+            res["HoverBrush"] = B("#DCE5F0");
+            res["DangerSoftBrush"] = B("#FEE2E2");
+            res["TableHeaderBrush"] = B("#F8FAFC");
+            res["RowAltBrush"] = B("#080F172A");
         }
         else
         {
-            res["BgBrush"] = B("#071314");
-            res["SidebarBrush"] = B("#0A181A");
-            res["SurfaceBrush"] = B("#0E2022");
-            res["SurfaceAltBrush"] = B("#132B2E");
-            res["BorderHairline"] = B("#289CEAEF");
-            res["TextPrimaryBrush"] = B("#E6FFFC");
-            res["TextMutedBrush"] = B("#7DBAC0");
+            res["BgBrush"] = B("#050507");
+            res["SidebarBrush"] = B("#090A0D");
+            res["SurfaceBrush"] = B("#101218");
+            res["SurfaceAltBrush"] = B("#171A22");
+            res["BorderHairline"] = B("#1FFFFFFF");
+            res["TextPrimaryBrush"] = B("#F8FAFC");
+            res["TextMutedBrush"] = B("#94A3B8");
             res["AccentBrush"] = B("#07BEB8");
+            res["AccentSoftBrush"] = B("#2007BEB8");
             res["AccentTextBrush"] = B("#041213");
-            res["HoverBrush"] = B("#18383C");
+            res["HoverBrush"] = B("#20242E");
+            res["DangerSoftBrush"] = B("#2A1418");
+            res["TableHeaderBrush"] = B("#14171F");
+            res["RowAltBrush"] = B("#0BFFFFFF");
         }
     }
 
@@ -1446,6 +1491,7 @@ public partial class MainWindow : Window
         var files = query.ToList();
         long totalBytes = files.Sum(f => f.SizeBytes);
         FilesHubSummaryText.Text = $"{_activeFileCategory}: {files.Count} file(s) • {FileOrganizer.FormatBytes(totalBytes)} in Downloads\\MovoDesk\\";
+        var toLoad = new List<(ReceivedFileViewModel Vm, string FullPath)>();
         var vms = files
             .Select(f =>
             {
@@ -1460,18 +1506,42 @@ public partial class MainWindow : Window
                     "Photos" => "IMG",
                     _ => "FILE"
                 };
-                return new ReceivedFileViewModel(
-                    f.Name,
-                    f.RelativePath,
-                    f.Category,
-                    FileOrganizer.FormatBytes(f.SizeBytes),
-                    $"{f.LastModifiedUtc.ToLocalTime():MMM d, HH:mm}",
-                    badge,
-                    TryLoadPhotoThumbnail(full, f.Category));
+                _photoThumbCache.TryGetValue(full, out var cachedThumb);
+                var vm = new ReceivedFileViewModel
+                {
+                    Name = f.Name,
+                    RelativePath = f.RelativePath,
+                    Category = f.Category,
+                    SizeText = FileOrganizer.FormatBytes(f.SizeBytes),
+                    DateText = $"{f.LastModifiedUtc.ToLocalTime():MMM d, HH:mm}",
+                    Badge = badge,
+                    Thumbnail = cachedThumb
+                };
+                if (cachedThumb is null && f.Category == "Photos")
+                {
+                    toLoad.Add((vm, full));
+                }
+                return vm;
             })
             .ToList();
         ReceivedFilesListBox.ItemsSource = vms;
         ReceivedFilesGrid.ItemsSource = vms;
+
+        if (toLoad.Count > 0)
+        {
+            _ = Task.Run(() =>
+            {
+                foreach (var (vm, full) in toLoad)
+                {
+                    var img = TryLoadPhotoThumbnail(full, "Photos");
+                    if (img is not null)
+                    {
+                        _photoThumbCache[full] = img;
+                        Dispatcher.BeginInvoke(() => vm.Thumbnail = img);
+                    }
+                }
+            });
+        }
     }
 
     private void RefreshDeviceList()

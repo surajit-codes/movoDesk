@@ -53,6 +53,7 @@ class PhoneMirrorService : Service() {
     private var handlerThread: HandlerThread? = null
     private var bgHandler: Handler? = null
     private var lastFrameSentMs = 0L
+    private val jpegOut = ByteArrayOutputStream(65536)
 
     override fun onCreate() {
         super.onCreate()
@@ -110,7 +111,7 @@ class PhoneMirrorService : Service() {
             val img = ir.acquireLatestImage() ?: return@setOnImageAvailableListener
             try {
                 val now = System.currentTimeMillis()
-                if (now - lastFrameSentMs < 95L) return@setOnImageAvailableListener // ~10 FPS cap
+                if (now - lastFrameSentMs < 40L) return@setOnImageAvailableListener // ~25 FPS target
                 lastFrameSentMs = now
 
                 val plane = img.planes[0]
@@ -120,14 +121,13 @@ class PhoneMirrorService : Service() {
                 val rowPadding = rowStride - pixelStride * w
                 val bmp = Bitmap.createBitmap(w + rowPadding / pixelStride, h, Bitmap.Config.ARGB_8888)
                 bmp.copyPixelsFromBuffer(buf)
-                val cropped = Bitmap.createBitmap(bmp, 0, 0, w, h)
-                bmp.recycle()
+                val cropped = if (rowPadding == 0) bmp else Bitmap.createBitmap(bmp, 0, 0, w, h).also { bmp.recycle() }
 
-                val out = ByteArrayOutputStream()
-                cropped.compress(Bitmap.CompressFormat.JPEG, 60, out)
+                jpegOut.reset()
+                cropped.compress(Bitmap.CompressFormat.JPEG, 52, jpegOut)
                 cropped.recycle()
 
-                frameSender?.invoke(out.toByteArray())
+                frameSender?.invoke(jpegOut.toByteArray())
             } catch (_: Exception) {
             } finally {
                 img.close()
