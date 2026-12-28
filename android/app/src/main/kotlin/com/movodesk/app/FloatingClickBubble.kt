@@ -29,8 +29,24 @@ class FloatingClickBubble(
     private val onClose: () -> Unit
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val prefs = context.getSharedPreferences("movodesk_ui_prefs", Context.MODE_PRIVATE)
     private var rootView: View? = null
     private var dragLocked = false
+    private var sizeMode: Int = prefs.getInt("bubble_size_mode", 1) // 0=S, 1=M, 2=L
+
+    private val sizeScale: Float
+        get() = when (sizeMode) {
+            0 -> 0.78f
+            2 -> 1.22f
+            else -> 1.0f
+        }
+
+    private val sizeLabel: String
+        get() = when (sizeMode) {
+            0 -> "S"
+            2 -> "L"
+            else -> "M"
+        }
 
     val isShowing: Boolean
         get() = rootView != null
@@ -38,7 +54,7 @@ class FloatingClickBubble(
     fun canDrawOverlays(): Boolean = Settings.canDrawOverlays(context)
 
     private fun dp(value: Int): Int =
-        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), context.resources.displayMetrics).toInt()
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value * sizeScale, context.resources.displayMetrics).toInt()
 
     private fun makeCircleBg(fillHex: String, strokeHex: String, strokeDp: Int = 1): GradientDrawable =
         GradientDrawable().apply {
@@ -178,6 +194,12 @@ class FloatingClickBubble(
                 context.startActivity(intent)
             } catch (_: Exception) { }
         }
+        val resizeBtn = makeActionCircle(sizeLabel, "#132B2E", "#07BEB8", "#C4FFF9", 42) {
+            sizeMode = (sizeMode + 1) % 3
+            prefs.edit().putInt("bubble_size_mode", sizeMode).apply()
+            hide()
+            show()
+        }
         val closeBtn = TextView(context).apply {
             text = "×"
             textSize = 18f
@@ -201,6 +223,7 @@ class FloatingClickBubble(
         pill.addView(dragBtn)
         pill.addView(pauseBtn)
         pill.addView(syncClipBtn)
+        pill.addView(resizeBtn)
         pill.addView(closeBtn)
 
         try {
