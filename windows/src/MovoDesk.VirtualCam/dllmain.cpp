@@ -427,15 +427,20 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-// MovoDeskMediaSource (IMFMediaSource)
+// MovoDeskMediaSource (IMFMediaSourceEx + IMFGetService)
 // ---------------------------------------------------------------------------
-class MovoDeskMediaSource final : public IMFMediaSource
+class MovoDeskMediaSource final : public IMFMediaSourceEx, public IMFGetService
 {
 public:
     MovoDeskMediaSource()
     {
         g_lockCount++;
         MFCreateEventQueue(&_pEventQueue);
+        MFCreateAttributes(&_pAttributes, 8);
+        if (_pAttributes)
+        {
+            _pAttributes->SetString(MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME, kFriendlyName);
+        }
         InitPresentation();
     }
 
@@ -444,6 +449,7 @@ public:
         Shutdown();
         if (_pStream)     _pStream->Release();
         if (_pPresDesc)   _pPresDesc->Release();
+        if (_pAttributes) _pAttributes->Release();
         if (_pEventQueue) _pEventQueue->Release();
         g_lockCount--;
     }
@@ -452,9 +458,18 @@ public:
     STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override
     {
         if (!ppv) return E_POINTER;
-        if (riid == __uuidof(IUnknown) || riid == __uuidof(IMFMediaEventGenerator) || riid == __uuidof(IMFMediaSource))
+        if (riid == __uuidof(IUnknown) ||
+            riid == __uuidof(IMFMediaEventGenerator) ||
+            riid == __uuidof(IMFMediaSource) ||
+            riid == __uuidof(IMFMediaSourceEx))
         {
-            *ppv = static_cast<IMFMediaSource*>(this);
+            *ppv = static_cast<IMFMediaSourceEx*>(this);
+            AddRef();
+            return S_OK;
+        }
+        if (riid == __uuidof(IMFGetService))
+        {
+            *ppv = static_cast<IMFGetService*>(this);
             AddRef();
             return S_OK;
         }
@@ -547,6 +562,37 @@ public:
         return S_OK;
     }
 
+    // IMFMediaSourceEx
+    STDMETHODIMP GetSourceAttributes(IMFAttributes** ppAttributes) override
+    {
+        if (!ppAttributes) return E_POINTER;
+        std::lock_guard<std::mutex> lock(_mtx);
+        if (!_pAttributes) return E_FAIL;
+        *ppAttributes = _pAttributes;
+        _pAttributes->AddRef();
+        return S_OK;
+    }
+
+    STDMETHODIMP GetStreamAttributes(DWORD dwStreamIdentifier, IMFAttributes** ppAttributes) override
+    {
+        if (!ppAttributes) return E_POINTER;
+        *ppAttributes = nullptr;
+        if (dwStreamIdentifier != 0) return MF_E_INVALIDSTREAMNUMBER;
+        return MFCreateAttributes(ppAttributes, 2);
+    }
+
+    STDMETHODIMP SetD3DManager(IUnknown* /*pManager*/) override
+    {
+        return S_OK;
+    }
+
+    // IMFGetService
+    STDMETHODIMP GetService(REFGUID /*guidService*/, REFIID /*riid*/, LPVOID* ppvObject) override
+    {
+        if (ppvObject) *ppvObject = nullptr;
+        return MF_E_UNSUPPORTED_SERVICE;
+    }
+
 private:
     void InitPresentation()
     {
@@ -576,10 +622,101 @@ private:
     std::atomic<LONG> _refCount{ 1 };
     std::mutex _mtx;
     IMFMediaEventQueue* _pEventQueue = nullptr;
+    IMFAttributes* _pAttributes = nullptr;
     IMFPresentationDescriptor* _pPresDesc = nullptr;
     MovoDeskMediaStream* _pStream = nullptr;
     bool _started = false;
     bool _shutdown = false;
+};
+
+// ---------------------------------------------------------------------------
+// MovoDeskActivate (IMFActivate) — required by Windows 11 FrameServer
+// ---------------------------------------------------------------------------
+class MovoDeskActivate final : public IMFActivate
+{
+public:
+    MovoDeskActivate()
+    {
+        g_lockCount++;
+        MFCreateAttributes(&_pAttributes, 4);
+    }
+
+    ~MovoDeskActivate()
+    {
+        if (_pAttributes) _pAttributes->Release();
+        g_lockCount--;
+    }
+
+    // IUnknown
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override
+    {
+        if (!ppv) return E_POINTER;
+        if (riid == __uuidof(IUnknown) || riid == __uuidof(IMFAttributes) || riid == __uuidof(IMFActivate))
+        {
+            *ppv = static_cast<IMFActivate*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return static_cast<ULONG>(_refCount.fetch_add(1) + 1); }
+    STDMETHODIMP_(ULONG) Release() override
+    {
+        ULONG c = static_cast<ULONG>(_refCount.fetch_sub(1) - 1);
+        if (c == 0) delete this;
+        return c;
+    }
+
+    // IMFActivate
+    STDMETHODIMP ActivateObject(REFIID riid, void** ppv) override
+    {
+        if (!ppv) return E_POINTER;
+        *ppv = nullptr;
+        auto* source = new (std::nothrow) MovoDeskMediaSource();
+        if (!source) return E_OUTOFMEMORY;
+        HRESULT hr = source->QueryInterface(riid, ppv);
+        source->Release();
+        return hr;
+    }
+    STDMETHODIMP ShutdownObject() override { return S_OK; }
+    STDMETHODIMP DetachObject() override { return S_OK; }
+
+    // IMFAttributes forwarding
+    STDMETHODIMP GetItem(REFGUID g, PROPVARIANT* p) override { return _pAttributes->GetItem(g, p); }
+    STDMETHODIMP GetItemType(REFGUID g, MF_ATTRIBUTE_TYPE* t) override { return _pAttributes->GetItemType(g, t); }
+    STDMETHODIMP CompareItem(REFGUID g, REFPROPVARIANT v, BOOL* r) override { return _pAttributes->CompareItem(g, v, r); }
+    STDMETHODIMP Compare(IMFAttributes* t, MF_ATTRIBUTES_MATCH_TYPE m, BOOL* r) override { return _pAttributes->Compare(t, m, r); }
+    STDMETHODIMP GetUINT32(REFGUID g, UINT32* v) override { return _pAttributes->GetUINT32(g, v); }
+    STDMETHODIMP GetUINT64(REFGUID g, UINT64* v) override { return _pAttributes->GetUINT64(g, v); }
+    STDMETHODIMP GetDouble(REFGUID g, double* v) override { return _pAttributes->GetDouble(g, v); }
+    STDMETHODIMP GetGUID(REFGUID g, GUID* v) override { return _pAttributes->GetGUID(g, v); }
+    STDMETHODIMP GetStringLength(REFGUID g, UINT32* l) override { return _pAttributes->GetStringLength(g, l); }
+    STDMETHODIMP GetString(REFGUID g, LPWSTR s, UINT32 c, UINT32* l) override { return _pAttributes->GetString(g, s, c, l); }
+    STDMETHODIMP GetAllocatedString(REFGUID g, LPWSTR* s, UINT32* l) override { return _pAttributes->GetAllocatedString(g, s, l); }
+    STDMETHODIMP GetBlobSize(REFGUID g, UINT32* s) override { return _pAttributes->GetBlobSize(g, s); }
+    STDMETHODIMP GetBlob(REFGUID g, UINT8* b, UINT32 c, UINT32* s) override { return _pAttributes->GetBlob(g, b, c, s); }
+    STDMETHODIMP GetAllocatedBlob(REFGUID g, UINT8** b, UINT32* s) override { return _pAttributes->GetAllocatedBlob(g, b, s); }
+    STDMETHODIMP GetUnknown(REFGUID g, REFIID r, LPVOID* p) override { return _pAttributes->GetUnknown(g, r, p); }
+    STDMETHODIMP SetItem(REFGUID g, REFPROPVARIANT v) override { return _pAttributes->SetItem(g, v); }
+    STDMETHODIMP DeleteItem(REFGUID g) override { return _pAttributes->DeleteItem(g); }
+    STDMETHODIMP DeleteAllItems() override { return _pAttributes->DeleteAllItems(); }
+    STDMETHODIMP SetUINT32(REFGUID g, UINT32 v) override { return _pAttributes->SetUINT32(g, v); }
+    STDMETHODIMP SetUINT64(REFGUID g, UINT64 v) override { return _pAttributes->SetUINT64(g, v); }
+    STDMETHODIMP SetDouble(REFGUID g, double v) override { return _pAttributes->SetDouble(g, v); }
+    STDMETHODIMP SetGUID(REFGUID g, REFGUID v) override { return _pAttributes->SetGUID(g, v); }
+    STDMETHODIMP SetString(REFGUID g, LPCWSTR v) override { return _pAttributes->SetString(g, v); }
+    STDMETHODIMP SetBlob(REFGUID g, const UINT8* b, UINT32 s) override { return _pAttributes->SetBlob(g, b, s); }
+    STDMETHODIMP SetUnknown(REFGUID g, IUnknown* p) override { return _pAttributes->SetUnknown(g, p); }
+    STDMETHODIMP LockStore() override { return _pAttributes->LockStore(); }
+    STDMETHODIMP UnlockStore() override { return _pAttributes->UnlockStore(); }
+    STDMETHODIMP GetCount(UINT32* c) override { return _pAttributes->GetCount(c); }
+    STDMETHODIMP GetItemByIndex(UINT32 i, GUID* g, PROPVARIANT* p) override { return _pAttributes->GetItemByIndex(i, g, p); }
+    STDMETHODIMP CopyAllItems(IMFAttributes* d) override { return _pAttributes->CopyAllItems(d); }
+
+private:
+    std::atomic<LONG> _refCount{ 1 };
+    IMFAttributes* _pAttributes = nullptr;
 };
 
 // ---------------------------------------------------------------------------
@@ -616,6 +753,15 @@ public:
         if (!ppv) return E_POINTER;
         *ppv = nullptr;
         if (pUnkOuter) return CLASS_E_NOAGGREGATION;
+
+        if (riid == __uuidof(IMFActivate) || riid == __uuidof(IMFAttributes))
+        {
+            auto* act = new (std::nothrow) MovoDeskActivate();
+            if (!act) return E_OUTOFMEMORY;
+            HRESULT hr = act->QueryInterface(riid, ppv);
+            act->Release();
+            return hr;
+        }
 
         auto* source = new (std::nothrow) MovoDeskMediaSource();
         if (!source) return E_OUTOFMEMORY;

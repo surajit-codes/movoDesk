@@ -1109,6 +1109,7 @@ public partial class MainWindow : Window
     private void ClearCameraPreviewUi()
     {
         _cameraActive = false;
+        _vcamBridge.StopVirtualCamera();
         CameraStartStopBtn.Content = "Start Camera";
         CameraPreviewImage.Source = null;
         CameraPlaceholderText.Visibility = Visibility.Visible;
@@ -1124,6 +1125,11 @@ public partial class MainWindow : Window
         if (!_cameraActive)
         {
             CameraStatusText.Text = "Requesting phone camera...";
+            if (VirtualCamBridge.IsInstalled)
+            {
+                var (vcOk, vcMsg) = _vcamBridge.StartVirtualCamera();
+                VcamStatusText.Text = vcOk ? vcMsg : $"Virtual Camera: {vcMsg}";
+            }
             await _sessionManager.SendCommandToActiveSessionAsync("camera.start", new { lens = "back", resolution = _selectedCameraRes, fps = _selectedCameraFps });
         }
         else
@@ -1235,15 +1241,31 @@ public partial class MainWindow : Window
     private void OnInstallVcamClick(object sender, RoutedEventArgs e)
     {
         var (ok, msg) = VirtualCamBridge.InstallVirtualCamera();
-        VcamStatusText.Text = ok ? "Virtual Camera: Active" : msg;
-        if (!ok)
+        if (ok)
         {
+            var (startOk, startMsg) = _vcamBridge.StartVirtualCamera();
+            VcamStatusText.Text = startOk
+                ? "Virtual Camera: Live (MovoDesk Camera)"
+                : $"Registered — {startMsg}";
+            System.Windows.MessageBox.Show(
+                startOk
+                    ? "MovoDesk Camera is now registered and live!\n\nOpen Windows Camera, WhatsApp, Zoom, Google Meet, Discord, or OBS and pick 'MovoDesk Camera'."
+                    : $"DLL registered, but starting virtual camera returned:\n{startMsg}",
+                "MovoDesk Virtual Camera",
+                MessageBoxButton.OK,
+                startOk ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        }
+        else
+        {
+            VcamStatusText.Text = msg;
             System.Windows.MessageBox.Show(msg, "MovoDesk Virtual Camera", MessageBoxButton.OK, MessageBoxImage.Information);
         }
+        UpdateVcamStatusUi();
     }
 
     private void OnUninstallVcamClick(object sender, RoutedEventArgs e)
     {
+        _vcamBridge.StopVirtualCamera();
         var (_, msg) = VirtualCamBridge.UninstallVirtualCamera();
         UpdateVcamStatusUi();
         VcamStatusText.Text = msg;
