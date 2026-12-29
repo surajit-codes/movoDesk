@@ -7,27 +7,38 @@ import android.text.format.DateUtils
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -37,15 +48,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 /**
- * Local-only Clipboard History screen with `Phone | Desk` segmented tabs,
- * prominent `Send Phone Clip to PC` button (always bypasses lastSyncedHash),
- * manual paste/type send box, search, Copy / Send / Del actions, and Clear Tab.
+ * Theme-aware Clipboard History screen (follows Volt Dark, Paper Volt, Coral Slate,
+ * Glass Teal, Glass Light, and Obsidian seamlessly).
+ * Uses adjustResize window mode without double imePadding so the top bar never clips.
  */
 @Composable
 fun ClipboardHistoryScreen(
@@ -54,8 +71,16 @@ fun ClipboardHistoryScreen(
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
+    val cs = MaterialTheme.colorScheme
+    val primary = cs.primary
+    val onPrimary = cs.onPrimary
+    val secondary = cs.secondary
+    val danger = Color(0xFFF87171)
+    val liveGreen = Color(0xFF34D399)
+
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Phone, 1 = Desk
     var search by remember { mutableStateOf("") }
+    var searchOpen by remember { mutableStateOf(false) }
     var manualText by remember { mutableStateOf("") }
     val phoneItems by ClipboardHistoryStore.phoneItems.collectAsState()
     val deskItems by ClipboardHistoryStore.deskItems.collectAsState()
@@ -76,180 +101,295 @@ fun ClipboardHistoryScreen(
             Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
             return
         }
-        // Manual send ALWAYS bypasses lastSyncedHash
         ClipboardHistoryStore.recordPhoneCopyForce(clean)
         val ok = onSendTextToDesk(clean)
         Toast.makeText(context, if (ok) "Sent to PC clipboard" else "Not connected to PC", Toast.LENGTH_SHORT).show()
     }
 
-    BackHandler(enabled = true) { onClose() }
+    BackHandler(enabled = true) {
+        if (searchOpen) {
+            searchOpen = false
+            search = ""
+        } else {
+            onClose()
+        }
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(cs.background)
             .statusBarsPadding()
-            .navigationBarsPadding()
             .displayCutoutPadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp)
     ) {
+        // Minimal Modern Top Bar
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            TextButton(onClick = onClose) {
-                Text("Back", color = MaterialTheme.colorScheme.primary)
+            IconButton(onClick = onClose) {
+                Icon(RemoteIcons.Back, contentDescription = "Back", tint = cs.onBackground, modifier = Modifier.size(22.dp))
             }
-            Text(
-                text = "Clipboard History",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.weight(1f)
-            )
-            TextButton(onClick = { ClipboardHistoryStore.clearTab(isDesk = activeTab == 1) }) {
-                Text("Clear", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(primary.copy(alpha = 0.16f))
+                    .border(1.dp, primary.copy(alpha = 0.35f), RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(ActionIcons.Clipboard, contentDescription = null, tint = primary, modifier = Modifier.size(20.dp))
             }
-        }
-
-        Spacer(Modifier.height(6.dp))
-
-        // Prominent one-tap Send Phone Clip to PC button (bypasses lastSyncedHash)
-        Button(
-            onClick = {
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                val clip = cm?.primaryClip
-                if (clip == null || clip.itemCount == 0) {
-                    Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
-                } else {
-                    val txt = clip.getItemAt(0).coerceToText(context)?.toString().orEmpty()
-                    sendWithFeedback(txt)
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Clipboard", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = cs.onBackground)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(if (isConnected) liveGreen else cs.onSurfaceVariant))
+                    Text(
+                        if (isConnected) "Live LAN sync" else "Offline • saved locally",
+                        fontSize = 11.sp,
+                        color = cs.onSurfaceVariant
+                    )
                 }
-            },
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(10.dp)
-        ) {
-            Text("Send Phone Clip to PC")
+            }
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(primary.copy(alpha = 0.14f))
+                    .clickable { searchOpen = !searchOpen; if (!searchOpen) search = "" },
+                contentAlignment = Alignment.Center
+            ) { Icon(ActionIcons.Search, contentDescription = "Search", tint = primary, modifier = Modifier.size(18.dp)) }
+            Spacer(Modifier.width(10.dp))
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(danger.copy(alpha = 0.14f))
+                    .clickable { ClipboardHistoryStore.clearTab(isDesk = activeTab == 1) },
+                contentAlignment = Alignment.Center
+            ) { Icon(ActionIcons.Trash, contentDescription = "Clear", tint = danger, modifier = Modifier.size(18.dp)) }
         }
 
-        Spacer(Modifier.height(8.dp))
-
-        // Compact manual paste/type box + Send button
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            OutlinedTextField(
-                value = manualText,
-                onValueChange = { manualText = it },
-                placeholder = { Text("Paste or type text to send...") },
-                singleLine = true,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.weight(1f)
-            )
-            Button(
-                onClick = {
-                    if (manualText.isNotBlank()) {
-                        sendWithFeedback(manualText)
-                        manualText = ""
-                    } else {
-                        Toast.makeText(context, "Enter or paste text first", Toast.LENGTH_SHORT).show()
+        if (searchOpen) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(cs.surfaceVariant.copy(alpha = 0.7f))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(ActionIcons.Search, contentDescription = null, tint = primary, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                BasicTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    singleLine = true,
+                    textStyle = TextStyle(color = cs.onSurface, fontSize = 13.5.sp),
+                    cursorBrush = SolidColor(primary),
+                    modifier = Modifier.weight(1f),
+                    decorationBox = { inner ->
+                        if (search.isEmpty()) Text("Search clips...", color = cs.onSurfaceVariant, fontSize = 13.5.sp)
+                        inner()
                     }
-                },
-                shape = RoundedCornerShape(10.dp)
-            ) {
-                Text("Send")
-            }
-        }
-
-        Spacer(Modifier.height(10.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            if (activeTab == 0) {
-                Button(onClick = { activeTab = 0 }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
-                    Text("Phone (${phoneItems.size})")
-                }
-                OutlinedButton(onClick = { activeTab = 1 }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
-                    Text("Desk (${deskItems.size})")
-                }
-            } else {
-                OutlinedButton(onClick = { activeTab = 0 }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
-                    Text("Phone (${phoneItems.size})")
-                }
-                Button(onClick = { activeTab = 1 }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
-                    Text("Desk (${deskItems.size})")
-                }
-            }
-        }
-
-        Spacer(Modifier.height(8.dp))
-
-        OutlinedTextField(
-            value = search,
-            onValueChange = { search = it },
-            placeholder = { Text("Search clips...") },
-            singleLine = true,
-            shape = RoundedCornerShape(10.dp),
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        Spacer(Modifier.height(8.dp))
-
-        if (filtered.isEmpty()) {
-            Column(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    text = if (activeTab == 0) "No phone clips recorded yet." else "No desktop clips synced yet.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-        } else {
-            LazyColumn(modifier = Modifier.fillMaxSize()) {
-                items(filtered, key = { it.id }) { item ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 10.dp)
-                    ) {
+        }
+
+        // Sleek Theme-Matched Underline Tabs
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(22.dp)
+        ) {
+            listOf(
+                Triple(0, "Phone", Triple(phoneItems.size, ActionIcons.Phone, primary)),
+                Triple(1, "Desk", Triple(deskItems.size, ActionIcons.Desktop, secondary))
+            ).forEach { (idx, label, meta) ->
+                val active = activeTab == idx
+                val count = meta.first
+                val icon = meta.second
+                val accent = meta.third
+                Column(
+                    modifier = Modifier.clickable { activeTab = idx }.padding(top = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(icon, contentDescription = null, tint = if (active) accent else cs.onSurfaceVariant, modifier = Modifier.size(15.dp))
                         Text(
-                            text = item.text,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
-                            color = MaterialTheme.colorScheme.onBackground,
-                            style = MaterialTheme.typography.bodyMedium
+                            "$label ($count)",
+                            fontSize = 13.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            color = if (active) accent else cs.onSurfaceVariant
                         )
-                        Spacer(Modifier.height(4.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
+                    }
+                    Spacer(Modifier.height(7.dp))
+                    Box(
+                        modifier = Modifier
+                            .width(56.dp)
+                            .height(2.5.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(if (active) accent else Color.Transparent)
+                    )
+                }
+            }
+        }
+
+        // Clipped Main Area (prevents empty state from ever overlapping top bar)
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clipToBounds()
+                .padding(horizontal = 16.dp)
+        ) {
+            if (filtered.isEmpty()) {
+                val accent = if (activeTab == 0) primary else secondary
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.align(Alignment.Center).padding(vertical = 8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(62.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(accent.copy(alpha = 0.14f))
+                            .border(1.dp, accent.copy(alpha = 0.30f), RoundedCornerShape(18.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(if (activeTab == 0) ActionIcons.Phone else ActionIcons.Desktop, contentDescription = null, tint = accent, modifier = Modifier.size(28.dp))
+                    }
+                    Text(if (activeTab == 0) "No phone clips yet" else "No desk clips yet", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = cs.onBackground)
+                    Text(
+                        if (activeTab == 0) "Tap Paste & Send below or type a note" else "Copy text on Windows to see it here",
+                        fontSize = 12.sp,
+                        color = cs.onSurfaceVariant
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize().padding(top = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(filtered, key = { it.id }) { item ->
+                        val accent = if (activeTab == 0) primary else secondary
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = cs.surface,
+                            modifier = Modifier.fillMaxWidth().border(1.dp, cs.outline.copy(alpha = 0.25f), RoundedCornerShape(16.dp))
                         ) {
-                            Text(
-                                text = DateUtils.getRelativeTimeSpanString(item.timestampMs).toString(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f)
-                            )
-                            TextButton(onClick = {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                cm?.setPrimaryClip(ClipData.newPlainText("MovoDesk", item.text))
-                                Toast.makeText(context, "Copied to phone", Toast.LENGTH_SHORT).show()
-                            }) { Text("Copy") }
-                            TextButton(onClick = {
-                                sendWithFeedback(item.text)
-                            }) { Text("Send") }
-                            TextButton(onClick = {
-                                ClipboardHistoryStore.deleteItem(isDesk = activeTab == 1, id = item.id)
-                            }) { Text("Del") }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 11.dp, bottom = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier.size(36.dp).clip(RoundedCornerShape(11.dp)).background(accent.copy(alpha = 0.15f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(if (activeTab == 0) ActionIcons.Phone else ActionIcons.Desktop, contentDescription = null, tint = accent, modifier = Modifier.size(17.dp))
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(item.text, fontSize = 13.5.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, color = cs.onSurface)
+                                    Spacer(Modifier.height(3.dp))
+                                    Text(DateUtils.getRelativeTimeSpanString(item.timestampMs).toString(), fontSize = 10.5.sp, color = cs.onSurfaceVariant)
+                                }
+                                Box(
+                                    modifier = Modifier.size(32.dp).clip(CircleShape).background(primary.copy(alpha = 0.14f)).clickable {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.setPrimaryClip(ClipData.newPlainText("MovoDesk", item.text))
+                                        Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+                                    },
+                                    contentAlignment = Alignment.Center
+                                ) { Icon(ActionIcons.Copy, contentDescription = "Copy", tint = primary, modifier = Modifier.size(15.dp)) }
+                                Spacer(Modifier.width(6.dp))
+                                Box(
+                                    modifier = Modifier.size(32.dp).clip(CircleShape).background(liveGreen.copy(alpha = 0.14f)).clickable { sendWithFeedback(item.text) },
+                                    contentAlignment = Alignment.Center
+                                ) { Icon(ActionIcons.ArrowUp, contentDescription = "Send", tint = liveGreen, modifier = Modifier.size(16.dp)) }
+                                Spacer(Modifier.width(6.dp))
+                                Box(
+                                    modifier = Modifier.size(32.dp).clip(CircleShape).background(danger.copy(alpha = 0.14f)).clickable { ClipboardHistoryStore.deleteItem(isDesk = activeTab == 1, id = item.id) },
+                                    contentAlignment = Alignment.Center
+                                ) { Icon(ActionIcons.Trash, contentDescription = "Delete", tint = danger, modifier = Modifier.size(15.dp)) }
+                            }
                         }
                     }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
+            }
+        }
+
+        // Bottom Pill Composer + Quick Paste Chip (no extra WindowInsets.ime — window already uses adjustResize)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(primary.copy(alpha = 0.14f))
+                    .border(1.dp, primary.copy(alpha = 0.4f), RoundedCornerShape(20.dp))
+                    .clickable {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        val clip = cm?.primaryClip
+                        if (clip == null || clip.itemCount == 0) {
+                            Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
+                        } else {
+                            sendWithFeedback(clip.getItemAt(0).coerceToText(context)?.toString().orEmpty())
+                        }
+                    }
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Icon(ActionIcons.Clipboard, contentDescription = null, tint = primary, modifier = Modifier.size(15.dp))
+                Text("Paste & Send Phone Clip", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = primary)
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(cs.surfaceVariant.copy(alpha = 0.85f))
+                    .border(1.dp, cs.outline.copy(alpha = 0.28f), RoundedCornerShape(26.dp))
+                    .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BasicTextField(
+                    value = manualText,
+                    onValueChange = { manualText = it },
+                    singleLine = true,
+                    textStyle = TextStyle(color = cs.onSurface, fontSize = 14.sp),
+                    cursorBrush = SolidColor(primary),
+                    modifier = Modifier.weight(1f),
+                    decorationBox = { inner ->
+                        if (manualText.isEmpty()) Text("Type text to send to PC...", color = cs.onSurfaceVariant, fontSize = 13.5.sp)
+                        inner()
+                    }
+                )
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(primary)
+                        .clickable {
+                            if (manualText.isNotBlank()) {
+                                sendWithFeedback(manualText)
+                                manualText = ""
+                            } else {
+                                Toast.makeText(context, "Enter text first", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(ActionIcons.ArrowUp, contentDescription = "Send", tint = onPrimary, modifier = Modifier.size(20.dp))
                 }
             }
         }

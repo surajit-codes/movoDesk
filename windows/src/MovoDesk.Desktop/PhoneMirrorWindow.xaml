@@ -6,8 +6,8 @@
         Height="820"
         MinWidth="300"
         MinHeight="400"
-        Background="#070B0C"
-        Foreground="#C4FFF9"
+        Background="{DynamicResource BgBrush}"
+        Foreground="{DynamicResource TextPrimaryBrush}"
         WindowStartupLocation="CenterScreen">
     <Grid>
         <Grid.RowDefinitions>
@@ -15,29 +15,29 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <!-- Minimal top control bar -->
-        <Border Grid.Row="0" Background="#E60B1416" BorderBrush="#269CEAEF" BorderThickness="0,0,0,1" Padding="10,7">
+        <!-- Theme-matched minimal top control bar -->
+        <Border Grid.Row="0" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="0,0,0,1" Padding="12,9">
             <DockPanel LastChildFill="True">
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                    <Button x:Name="PinBtn" Content="Pin" Padding="9,4" FontSize="11" Margin="0,0,4,0" Click="OnPinClick" />
-                    <Button Content="Rotate" Padding="9,4" FontSize="11" Margin="0,0,4,0" Click="OnRotateClick" />
-                    <Button Content="Snap" Padding="9,4" FontSize="11" Margin="0,0,4,0" Click="OnSnapshotClick" />
-                    <Button Content="Full" Padding="9,4" FontSize="11" Margin="0,0,4,0" Click="OnFullscreenClick" />
-                    <Button Content="Close" Padding="9,4" FontSize="11" Click="OnCloseClick" />
+                    <Button x:Name="PinBtn" Content="Pin" Style="{DynamicResource GhostButton}" Padding="9,4" FontSize="11" Margin="0,0,4,0" Click="OnPinClick" />
+                    <Button Content="Rotate" Style="{DynamicResource GhostButton}" Padding="9,4" FontSize="11" Margin="0,0,4,0" Click="OnRotateClick" />
+                    <Button Content="Snap" Style="{DynamicResource GhostButton}" Padding="9,4" FontSize="11" Margin="0,0,4,0" Click="OnSnapshotClick" />
+                    <Button Content="Full" Style="{DynamicResource GhostButton}" Padding="9,4" FontSize="11" Margin="0,0,4,0" Click="OnFullscreenClick" />
+                    <Button Content="Close" Style="{DynamicResource AccentButton}" Padding="10,4" FontSize="11" Click="OnCloseClick" />
                 </StackPanel>
                 <StackPanel VerticalAlignment="Center">
-                    <TextBlock Text="Phone Mirror" FontSize="12" FontWeight="SemiBold" Foreground="#C4FFF9" />
-                    <TextBlock x:Name="MirrorStatsText" Text="Waiting for Android stream..." FontSize="10" Foreground="#3DCCC7" />
+                    <TextBlock Text="Phone Mirror" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" />
+                    <TextBlock x:Name="MirrorStatsText" Text="Waiting for Android stream..." FontSize="10" Foreground="{DynamicResource AccentBrush}" />
                 </StackPanel>
             </DockPanel>
         </Border>
 
         <!-- Live video canvas -->
-        <Grid Grid.Row="1" Background="#050809">
+        <Grid Grid.Row="1" Background="{DynamicResource BgBrush}">
             <TextBlock x:Name="PlaceholderText"
                        Text="Tap 'Mirror Phone Screen' on MovoDesk Android&#x0a;to stream over your local Wi-Fi."
                        FontSize="12"
-                       Foreground="#6E9392"
+                       Foreground="{DynamicResource TextMutedBrush}"
                        TextAlignment="Center"
                        HorizontalAlignment="Center"
                        VerticalAlignment="Center" />

@@ -80,6 +80,15 @@ public sealed class GoldenVectorTests
                     Assert.Equal((MouseButtonCode)item.GetProperty("button").GetByte(), b.Button);
                     Assert.Equal((MouseButtonAction)item.GetProperty("action").GetByte(), b.Action);
                     break;
+                case GamepadStateFrame g:
+                    Assert.Equal(item.GetProperty("buttons").GetUInt16(), g.Buttons);
+                    Assert.Equal(item.GetProperty("lx").GetInt16(), g.LeftStickX);
+                    Assert.Equal(item.GetProperty("ly").GetInt16(), g.LeftStickY);
+                    Assert.Equal(item.GetProperty("rx").GetInt16(), g.RightStickX);
+                    Assert.Equal(item.GetProperty("ry").GetInt16(), g.RightStickY);
+                    Assert.Equal(item.GetProperty("lt").GetByte(), g.LeftTrigger);
+                    Assert.Equal(item.GetProperty("rt").GetByte(), g.RightTrigger);
+                    break;
                 default:
                     Assert.Fail($"Unexpected frame type: {decoded.GetType().Name}");
                     break;

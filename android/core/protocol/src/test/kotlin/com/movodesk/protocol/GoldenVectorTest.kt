@@ -104,6 +104,15 @@ class GoldenVectorTest {
                         decoded.action
                     )
                 }
+                is BinaryFrame.GamepadState -> {
+                    assertEquals(obj["buttons"]!!.jsonPrimitive.int.toUShort(), decoded.buttons)
+                    assertEquals(obj["lx"]!!.jsonPrimitive.int.toShort(), decoded.leftStickX)
+                    assertEquals(obj["ly"]!!.jsonPrimitive.int.toShort(), decoded.leftStickY)
+                    assertEquals(obj["rx"]!!.jsonPrimitive.int.toShort(), decoded.rightStickX)
+                    assertEquals(obj["ry"]!!.jsonPrimitive.int.toShort(), decoded.rightStickY)
+                    assertEquals(obj["lt"]!!.jsonPrimitive.int.toUByte(), decoded.leftTrigger)
+                    assertEquals(obj["rt"]!!.jsonPrimitive.int.toUByte(), decoded.rightTrigger)
+                }
             }
         }
     }

@@ -44,10 +44,21 @@ sealed class BinaryFrame(open val sequence: UShort) {
         val button: MouseButtonCode,
         val action: MouseButtonAction
     ) : BinaryFrame(sequence)
+
+    data class GamepadState(
+        override val sequence: UShort,
+        val buttons: UShort,
+        val leftStickX: Short,
+        val leftStickY: Short,
+        val rightStickX: Short,
+        val rightStickY: Short,
+        val leftTrigger: UByte,
+        val rightTrigger: UByte
+    ) : BinaryFrame(sequence)
 }
 
 /**
- * Little-endian codec for MovoDesk v1 binary fast-path frames (opcodes 0x01, 0x02, 0x03).
+ * Little-endian codec for MovoDesk v1 binary fast-path frames (opcodes 0x01..0x04).
  * Uses explicit bit masking so Kotlin signed Bytes never cause sign-extension bugs.
  */
 object BinaryFrameCodec {
@@ -82,6 +93,19 @@ object BinaryFrameCodec {
             buf[4] = frame.action.wireValue.toByte()
             buf
         }
+        is BinaryFrame.GamepadState -> {
+            val buf = ByteArray(ProtocolConstants.GAMEPAD_STATE_FRAME_LENGTH)
+            buf[0] = ProtocolConstants.OPCODE_GAMEPAD_STATE.toByte()
+            writeUInt16LE(buf, 1, frame.sequence)
+            writeUInt16LE(buf, 3, frame.buttons)
+            writeInt16LE(buf, 5, frame.leftStickX)
+            writeInt16LE(buf, 7, frame.leftStickY)
+            writeInt16LE(buf, 9, frame.rightStickX)
+            writeInt16LE(buf, 11, frame.rightStickY)
+            buf[13] = frame.leftTrigger.toByte()
+            buf[14] = frame.rightTrigger.toByte()
+            buf
+        }
     }
 
     fun decode(data: ByteArray): BinaryFrame {
@@ -93,6 +117,7 @@ object BinaryFrameCodec {
             ProtocolConstants.OPCODE_POINTER_DELTA -> decodePointerDelta(data)
             ProtocolConstants.OPCODE_SCROLL_DELTA -> decodeScrollDelta(data)
             ProtocolConstants.OPCODE_BUTTON_EVENT -> decodeButtonEvent(data)
+            ProtocolConstants.OPCODE_GAMEPAD_STATE -> decodeGamepadState(data)
             else -> throw IllegalArgumentException("Unknown binary opcode: 0x${opcode.toString(16).uppercase()}.")
         }
     }
@@ -145,6 +170,24 @@ object BinaryFrameCodec {
             sequence = readUInt16LE(data, 1),
             button = MouseButtonCode.fromWire(data[3].toUByte()),
             action = MouseButtonAction.fromWire(data[4].toUByte())
+        )
+    }
+
+    private fun decodeGamepadState(data: ByteArray): BinaryFrame.GamepadState {
+        if (data.size != ProtocolConstants.GAMEPAD_STATE_FRAME_LENGTH) {
+            throw IllegalArgumentException(
+                "GAMEPAD_STATE frame must be ${ProtocolConstants.GAMEPAD_STATE_FRAME_LENGTH} bytes, got ${data.size}."
+            )
+        }
+        return BinaryFrame.GamepadState(
+            sequence = readUInt16LE(data, 1),
+            buttons = readUInt16LE(data, 3),
+            leftStickX = readInt16LE(data, 5),
+            leftStickY = readInt16LE(data, 7),
+            rightStickX = readInt16LE(data, 9),
+            rightStickY = readInt16LE(data, 11),
+            leftTrigger = data[13].toUByte(),
+            rightTrigger = data[14].toUByte()
         )
     }
 

@@ -194,6 +194,29 @@ class MovoDeskSessionClient(
         }
     }
 
+    fun sendGamepadState(
+        buttons: UShort,
+        leftStickX: Short,
+        leftStickY: Short,
+        rightStickX: Short,
+        rightStickY: Short,
+        leftTrigger: UByte,
+        rightTrigger: UByte
+    ) {
+        sendBinaryIfAuthenticated { seq ->
+            BinaryFrame.GamepadState(
+                sequence = seq,
+                buttons = buttons,
+                leftStickX = leftStickX,
+                leftStickY = leftStickY,
+                rightStickX = rightStickX,
+                rightStickY = rightStickY,
+                leftTrigger = leftTrigger,
+                rightTrigger = rightTrigger
+            )
+        }
+    }
+
     // --- Authenticated Control Plane Commands ---
 
     fun sendText(text: String) {
@@ -333,6 +356,32 @@ class MovoDeskSessionClient(
         }
     }
 
+    /**
+     * Streams a PC file directly to a local file using the pinned TLS OkHttpClient so
+     * Android viewers (Gallery, Video Player, PDF, etc.) can open it via FileProvider.
+     */
+    fun downloadPcFile(root: String, relativePath: String, destFile: java.io.File): Boolean {
+        val client = activeHttpClient ?: return false
+        val url = buildPcStreamUrl(root, relativePath) ?: return false
+        val req = Request.Builder().url(url).get().build()
+        return try {
+            destFile.parentFile?.mkdirs()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return false
+                val body = resp.body ?: return false
+                body.byteStream().use { input ->
+                    destFile.outputStream().use { output ->
+                        input.copyTo(output, bufferSize = 64 * 1024)
+                    }
+                }
+                true
+            }
+        } catch (_: Exception) {
+            destFile.delete()
+            false
+        }
+    }
+
     fun uploadMirrorFrame(jpegBytes: ByteArray) {
         val client = activeHttpClient ?: return
         val tok = _pcFiles.value.browseToken ?: return
@@ -392,6 +441,20 @@ class MovoDeskSessionClient(
             client.newCall(req).execute().use { /* low-latency latest PCM chunk */ }
         } catch (_: Exception) { }
     }
+
+    fun sendSettingsSync(key: String, value: Boolean) {
+        if (_snapshot.value.state != SessionState.AUTHENTICATED) return
+        sendControl(
+            "settings.sync",
+            buildJsonObject {
+                put("key", key)
+                put("value", value)
+            }
+        )
+    }
+
+    @Volatile
+    var onSettingsSync: ((key: String, value: Boolean) -> Unit)? = null
 
     fun sendCameraStatus(active: Boolean, lens: String, torchOn: Boolean, micMuted: Boolean, error: String?) {
         if (_snapshot.value.state != SessionState.AUTHENTICATED) return
@@ -821,6 +884,11 @@ class MovoDeskSessionClient(
                 _pcFiles.value = PcFilesListing(root, path, token, list)
             }
 
+            "settings.sync" -> {
+                val key = env.payload["key"]?.jsonPrimitive?.content ?: return
+                val value = env.payload["value"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() ?: return
+                onSettingsSync?.invoke(key, value)
+            }
             "clipboard.text" -> {
                 val text = env.payload["text"]?.jsonPrimitive?.content ?: return
                 onRemoteClipboardText?.invoke(text)

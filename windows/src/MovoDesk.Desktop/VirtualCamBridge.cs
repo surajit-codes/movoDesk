@@ -21,7 +21,17 @@ public sealed class VirtualCamBridge : IDisposable
     private long _seq;
 
     public static string InstalledDllPath => Path.Combine(InstallDir, DllName);
-    public static bool IsNativeDllBundled => File.Exists(Path.Combine(AppContext.BaseDirectory, DllName));
+    public static string BundledVcamDllPath => Path.Combine(AppContext.BaseDirectory, "vcam", DllName);
+    public static string? FindSourceDllPath()
+    {
+        if (File.Exists(BundledVcamDllPath)) return BundledVcamDllPath;
+        string rootPath = Path.Combine(AppContext.BaseDirectory, DllName);
+        if (File.Exists(rootPath)) return rootPath;
+        if (File.Exists(InstalledDllPath)) return InstalledDllPath;
+        return null;
+    }
+
+    public static bool IsNativeDllBundled => FindSourceDllPath() is not null;
     public static bool IsInstalled => File.Exists(InstalledDllPath);
 
     public void PublishJpegFrame(byte[] jpegBytes)
@@ -45,15 +55,18 @@ public sealed class VirtualCamBridge : IDisposable
 
     public static (bool Ok, string Message) InstallVirtualCamera()
     {
-        string sourceDll = Path.Combine(AppContext.BaseDirectory, DllName);
-        if (!File.Exists(sourceDll))
+        string? sourceDll = FindSourceDllPath();
+        if (sourceDll is null)
         {
-            return (false, "Native MovoDeskVirtualCam.dll is not built on this PC yet (requires Visual Studio C++ Build Tools).");
+            return (false, "Native MovoDeskVirtualCam.dll is not bundled yet (compile in CI or with Visual Studio C++ Build Tools).");
         }
         try
         {
             Directory.CreateDirectory(InstallDir);
-            File.Copy(sourceDll, InstalledDllPath, overwrite: true);
+            if (!string.Equals(Path.GetFullPath(sourceDll), Path.GetFullPath(InstalledDllPath), StringComparison.OrdinalIgnoreCase))
+            {
+                File.Copy(sourceDll, InstalledDllPath, overwrite: true);
+            }
             var psi = new ProcessStartInfo("regsvr32.exe", $"/s \"{InstalledDllPath}\"")
             {
                 Verb = "runas",

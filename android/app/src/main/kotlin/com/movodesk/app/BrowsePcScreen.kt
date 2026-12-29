@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
@@ -139,22 +140,52 @@ fun BrowsePcScreen(
 
     fun openEntry(entry: MovoDeskSessionClient.PcFileEntry) {
         if (entry.isDirectory) {
+            searchQuery = ""
+            searchOpen = false
             sessionClient.browsePc(listing.root, entry.relativePath)
             return
         }
-        val url = sessionClient.buildPcStreamUrl(listing.root, entry.relativePath) ?: return
         val mime = when (entry.category) {
             "Videos" -> "video/*"
             "Audio" -> "audio/*"
             "Photos" -> "image/*"
+            "Docs" -> when {
+                entry.name.endsWith(".pdf", ignoreCase = true) -> "application/pdf"
+                entry.name.endsWith(".txt", ignoreCase = true) -> "text/plain"
+                else -> "*/*"
+            }
+            "APKs" -> "application/vnd.android.package-archive"
             else -> "*/*"
         }
-        val intent = Intent(Intent.ACTION_VIEW).apply { setDataAndType(Uri.parse(url), mime) }
-        try {
-            context.startActivity(intent)
-        } catch (_: Exception) {
-            android.widget.Toast.makeText(context, "No player found for $mime", android.widget.Toast.LENGTH_SHORT).show()
-        }
+        android.widget.Toast.makeText(context, "Opening ${entry.name}...", android.widget.Toast.LENGTH_SHORT).show()
+        val rootCopy = listing.root
+        val relCopy = entry.relativePath
+        val safeName = entry.name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        Thread {
+            val dir = java.io.File(context.cacheDir, "preview")
+            val dest = java.io.File(dir, safeName)
+            val ok = sessionClient.downloadPcFile(rootCopy, relCopy, dest)
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                if (!ok) {
+                    android.widget.Toast.makeText(context, "Failed to open ${entry.name}", android.widget.Toast.LENGTH_SHORT).show()
+                    return@post
+                }
+                try {
+                    val contentUri = androidx.core.content.FileProvider.getUriForFile(
+                        context,
+                        "${context.packageName}.fileprovider",
+                        dest
+                    )
+                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(contentUri, mime)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(Intent.createChooser(intent, "Open ${entry.name}"))
+                } catch (_: Exception) {
+                    android.widget.Toast.makeText(context, "No app found to open ${entry.name}", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+        }.start()
     }
 
     BackHandler(enabled = true) {
@@ -195,8 +226,13 @@ fun BrowsePcScreen(
                 color = MaterialTheme.colorScheme.onBackground,
                 modifier = Modifier.weight(1f).padding(start = 4.dp)
             )
-            TextButton(onClick = { searchOpen = !searchOpen }) {
-                Text("Find", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            androidx.compose.material3.IconButton(onClick = { searchOpen = !searchOpen }) {
+                Icon(
+                    imageVector = ActionIcons.Search,
+                    contentDescription = "Search",
+                    tint = if (searchOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(21.dp)
+                )
             }
             TextButton(onClick = { viewMode = if (viewMode == "Grid") "List" else "Grid" }) {
                 Text(if (viewMode == "Grid") "List" else "Grid", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
@@ -225,7 +261,11 @@ fun BrowsePcScreen(
             PC_ROOTS.forEach { root ->
                 val active = listing.root == root
                 Column(
-                    modifier = Modifier.clickable { if (isConnected) sessionClient.browsePc(root, "") }.padding(top = 8.dp),
+                    modifier = Modifier.clickable {
+                        searchQuery = ""
+                        searchOpen = false
+                        if (isConnected) sessionClient.browsePc(root, "")
+                    }.padding(top = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
@@ -250,8 +290,24 @@ fun BrowsePcScreen(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Button(modifier = Modifier.weight(1f), onClick = onSendFilesClick) { Text("Send Media") }
-            OutlinedButton(modifier = Modifier.weight(1f), onClick = onSendAnyFilesClick) { Text("Send Files") }
+            Button(
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(14.dp),
+                onClick = onSendFilesClick
+            ) {
+                Icon(ActionIcons.Media, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Media")
+            }
+            OutlinedButton(
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(14.dp),
+                onClick = onSendAnyFilesClick
+            ) {
+                Icon(ActionIcons.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Files")
+            }
         }
 
         snapshot.uploadProgress?.let { frac ->

@@ -269,9 +269,10 @@
         </Style>
 
         <Style TargetType="ScrollBar">
-            <Setter Property="Width" Value="7" />
-            <Setter Property="MinWidth" Value="7" />
+            <Setter Property="Width" Value="14" />
+            <Setter Property="MinWidth" Value="14" />
             <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Margin" Value="2,0,0,0" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ScrollBar">
@@ -280,7 +281,7 @@
                                 <Thumb>
                                     <Thumb.Template>
                                         <ControlTemplate TargetType="Thumb">
-                                            <Border Background="#4D94A3B8" CornerRadius="4" Margin="1" />
+                                            <Border Background="#5594A3B8" CornerRadius="3.5" Margin="7,2,1,2" />
                                         </ControlTemplate>
                                     </Thumb.Template>
                                 </Thumb>
@@ -388,9 +389,12 @@
                 <!-- Footer: Connection Status + Actions + Theme Switcher -->
                 <StackPanel DockPanel.Dock="Bottom" VerticalAlignment="Bottom" Margin="0,16,0,0">
                     <Border Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="12" Padding="12,10" Margin="0,0,0,10">
-                        <StackPanel Orientation="Horizontal">
-                            <Ellipse x:Name="StatusDot" Width="8" Height="8" Fill="#64748B" Margin="0,0,9,0" VerticalAlignment="Center" />
-                            <TextBlock x:Name="SessionStatusText" Text="Idle — No device" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
+                        <StackPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <Ellipse x:Name="StatusDot" Width="8" Height="8" Fill="#64748B" Margin="0,0,9,0" VerticalAlignment="Center" />
+                                <TextBlock x:Name="SessionStatusText" Text="Idle — No device" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                            <TextBlock x:Name="DisconnectReminderText" Text="Don't forget to disconnect when done — otherwise your PC stays accessible." FontSize="9.5" Foreground="#FBBF24" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed" />
                         </StackPanel>
                     </Border>
 
@@ -400,10 +404,17 @@
                     </UniformGrid>
 
                     <TextBlock Text="APPEARANCE" FontSize="9.5" FontWeight="Bold" Foreground="{DynamicResource TextMutedBrush}" Margin="4,0,0,6" />
+                    <Border Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="10" Padding="3" Margin="0,0,0,6">
+                        <UniformGrid Columns="3">
+                            <Button x:Name="ThemeVoltDarkBtn" Content="Volt" Tag="VoltDark" Style="{StaticResource AccentButton}" FontSize="10" Padding="2,5" Margin="0,0,2,0" Click="OnThemePillClick" />
+                            <Button x:Name="ThemeOledBtn" Content="OLED" Tag="SlateOled" Style="{StaticResource GhostButton}" BorderThickness="0" Background="Transparent" FontSize="10" Padding="2,5" Margin="1,0,1,0" Click="OnThemePillClick" />
+                            <Button x:Name="ThemeCoralBtn" Content="Coral" Tag="CoralSlate" Style="{StaticResource GhostButton}" BorderThickness="0" Background="Transparent" FontSize="10" Padding="2,5" Margin="2,0,0,0" Click="OnThemePillClick" />
+                        </UniformGrid>
+                    </Border>
                     <Border Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="10" Padding="3" Margin="0,0,0,12">
                         <UniformGrid Columns="2">
-                            <Button x:Name="ThemeOledBtn" Content="Dark (OLED)" Tag="SlateOled" Style="{StaticResource AccentButton}" FontSize="11" Padding="6,6" Margin="0,0,2,0" Click="OnThemePillClick" />
-                            <Button x:Name="ThemeLightBtn" Content="Light" Tag="CleanLight" Style="{StaticResource GhostButton}" BorderThickness="0" Background="Transparent" FontSize="11" Padding="6,6" Margin="2,0,0,0" Click="OnThemePillClick" />
+                            <Button x:Name="ThemePaperVoltBtn" Content="Paper Volt" Tag="PaperVolt" Style="{StaticResource GhostButton}" BorderThickness="0" Background="Transparent" FontSize="10" Padding="4,5" Margin="0,0,2,0" Click="OnThemePillClick" />
+                            <Button x:Name="ThemeLightBtn" Content="Clean Light" Tag="CleanLight" Style="{StaticResource GhostButton}" BorderThickness="0" Background="Transparent" FontSize="10" Padding="4,5" Margin="2,0,0,0" Click="OnThemePillClick" />
                         </UniformGrid>
                     </Border>
 
@@ -491,6 +502,20 @@
                         </StackPanel>
                     </Button>
 
+                    <Button x:Name="NavClipboardBtn" Style="{StaticResource NavButton}" Margin="0,0,0,4" Click="OnNavClipboardClick">
+                        <StackPanel Orientation="Horizontal">
+                            <Border Width="28" Height="28" CornerRadius="8" Background="#2014B8A6" Margin="0,0,10,0">
+                                <Viewbox Width="16" Height="16">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Data="M16,4 H18 A2,2 0 0,1 20,6 V20 A2,2 0 0,1 18,22 H6 A2,2 0 0,1 4,20 V6 A2,2 0 0,1 6,4 H8" Stroke="#2DD4BF" StrokeThickness="2" StrokeLineJoin="Round" />
+                                        <Rectangle Canvas.Left="8" Canvas.Top="2" Width="8" Height="4" RadiusX="1" RadiusY="1" Stroke="#2DD4BF" StrokeThickness="2" />
+                                    </Canvas>
+                                </Viewbox>
+                            </Border>
+                            <TextBlock Text="Clipboard" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+
                     <TextBlock Text="SYSTEM" FontSize="9.5" FontWeight="Bold" Foreground="{DynamicResource TextMutedBrush}" Margin="12,14,0,8" />
 
                     <Button x:Name="NavSettingsBtn" Style="{StaticResource NavButton}" Margin="0,0,0,4" Click="OnNavSettingsClick">
@@ -510,10 +535,10 @@
             </DockPanel>
         </Border>
 
-        <!-- Full-Bleed Main Workspace -->
-        <Grid Grid.Column="1" Margin="28,24,28,24">
+        <!-- Centered Balanced Main Workspace (prevents over-stretching on wide monitors) -->
+        <Grid Grid.Column="1" Margin="28,22,28,22" MaxWidth="1120" HorizontalAlignment="Stretch">
             <!-- 1. OVERVIEW VIEW -->
-            <ScrollViewer x:Name="OverviewPanel" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <ScrollViewer x:Name="OverviewPanel" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0,0,10,0">
                 <StackPanel>
                     <StackPanel Orientation="Horizontal" Margin="0,0,0,22">
                         <Border Style="{StaticResource HeaderIconBadge}" Background="#2007BEB8">
@@ -583,125 +608,127 @@
                         </Border>
                     </Grid>
 
-                    <!-- Pair Android Device + QR -->
-                    <Border Style="{StaticResource SurfaceCard}" Margin="0,0,0,18">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
+                    <!-- Balanced 2-Column Bento Row: Paired Devices (Left) + QR Pairing Card (Right) -->
+                    <Grid Margin="0,0,0,18">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="1.32*" />
+                            <ColumnDefinition Width="16" />
+                            <ColumnDefinition Width="1*" />
+                        </Grid.ColumnDefinitions>
 
-                            <StackPanel Grid.Column="0" Margin="0,0,28,0">
-                                <TextBlock Text="PAIRING" FontSize="10" FontWeight="Bold" Foreground="#A855F7" Margin="0,0,0,4" />
-                                <TextBlock Text="Pair Android Device" FontSize="18" FontWeight="SemiBold" />
-                                <TextBlock x:Name="PairingWindowText" Text="Pairing mode is off by default (120s window)." FontSize="12.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,4,0,16" />
-                                <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
-                                    <Button x:Name="TogglePairingButton" Content="Start Pairing Mode" Style="{StaticResource AccentButton}" Click="OnTogglePairingClick" IsEnabled="False" Margin="0,0,8,0" />
-                                    <Button x:Name="ResetPairingButton" Content="Reset Pairing" Style="{StaticResource GhostButton}" Click="OnResetPairingClick" IsEnabled="False" Margin="0,0,8,0" />
-                                    <Button x:Name="CopyQrButton" Content="Copy URI" Style="{StaticResource GhostButton}" Click="OnCopyQrUriClick" IsEnabled="False" />
-                                </StackPanel>
-                                <TextBlock Text="Start the Wi-Fi server, turn on Pairing Mode, and scan the QR code from the MovoDesk Android app." FontSize="12.5" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" />
-                                <TextBox x:Name="QrUriBox" IsReadOnly="True" FontSize="10.5" TextWrapping="Wrap" Visibility="Collapsed" Margin="0,10,0,0" />
-
-                                <Border x:Name="ApprovalPanel" Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1.5" CornerRadius="12" Padding="16" Margin="0,14,0,0" Visibility="Collapsed">
+                        <!-- Left Column: Paired Devices + Live Status Banners -->
+                        <Border Grid.Column="0" Style="{StaticResource SurfaceCard}">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,12">
+                                    <Border DockPanel.Dock="Right" Background="{DynamicResource AccentSoftBrush}" CornerRadius="10" Padding="10,4" VerticalAlignment="Center">
+                                        <TextBlock Text="DPAPI Encrypted" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" />
+                                    </Border>
                                     <StackPanel>
-                                        <TextBlock x:Name="ApprovalHeaderText" Text="Incoming Pairing Request" FontSize="14" FontWeight="SemiBold" />
-                                        <TextBlock x:Name="ApprovalDetailText" Text="" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" Margin="0,4,0,4" />
-                                        <TextBlock x:Name="SasCodeText" Text="" FontSize="28" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Margin="0,4,0,12" />
-                                        <StackPanel Orientation="Horizontal">
-                                            <Button Content="Approve Device" Style="{StaticResource AccentButton}" Click="OnApprovePairingClick" Margin="0,0,8,0" />
-                                            <Button Content="Reject" Style="{StaticResource GhostButton}" Click="OnRejectPairingClick" />
-                                        </StackPanel>
+                                        <TextBlock Text="TRUSTED DEVICES" FontSize="9.5" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Margin="0,0,0,2" />
+                                        <TextBlock Text="Paired Android Phones" FontSize="17" FontWeight="SemiBold" />
                                     </StackPanel>
-                                </Border>
+                                </DockPanel>
 
-                                <Border x:Name="FileReceivedBanner" Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="10" Padding="14,10" Margin="0,12,0,0" Visibility="Collapsed">
+                                <ListBox x:Name="DevicesListBox" Background="Transparent" BorderThickness="0" MinHeight="128" MaxHeight="260" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                    <ListBox.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <WrapPanel Orientation="Horizontal" />
+                                        </ItemsPanelTemplate>
+                                    </ListBox.ItemsPanel>
+                                    <ListBox.ItemContainerStyle>
+                                        <Style TargetType="ListBoxItem">
+                                            <Setter Property="HorizontalContentAlignment" Value="Center" />
+                                            <Setter Property="Padding" Value="0" />
+                                            <Setter Property="Margin" Value="0,4,18,10" />
+                                            <Setter Property="Template">
+                                                <Setter.Value>
+                                                    <ControlTemplate TargetType="ListBoxItem">
+                                                        <ContentPresenter />
+                                                    </ControlTemplate>
+                                                </Setter.Value>
+                                            </Setter>
+                                        </Style>
+                                    </ListBox.ItemContainerStyle>
+                                    <ListBox.ItemTemplate>
+                                        <DataTemplate>
+                                            <StackPanel Width="96" HorizontalAlignment="Center" Background="Transparent">
+                                                <Image Source="{Binding ImageUri}" Width="68" Height="106" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" HorizontalAlignment="Center" ToolTip="{Binding DeviceId}" />
+                                                <TextBlock Text="{Binding DeviceName}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" TextAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,6,0,0" />
+                                                <TextBlock Text="{Binding BrandLabel}" FontSize="9.5" FontFamily="Consolas, Cascadia Mono" Foreground="{DynamicResource TextMutedBrush}" TextAlignment="Center" Margin="0,1,0,2" />
+                                                <Button Content="Remove" ToolTip="Revoke device" Tag="{Binding DeviceId}" Style="{StaticResource GhostButton}" FontSize="10" Padding="8,2" HorizontalAlignment="Center" Margin="0,2,0,0" Click="OnRevokeDeviceClick" />
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </ListBox.ItemTemplate>
+                                </ListBox>
+
+                                <!-- Live Session Event Banners -->
+                                <Border x:Name="FileReceivedBanner" Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="10" Padding="12,8" Margin="0,10,0,0" Visibility="Collapsed">
                                     <TextBlock x:Name="FileReceivedText" Text="" FontSize="12" TextWrapping="Wrap" />
                                 </Border>
-                                <Border x:Name="ScreenshotBanner" Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="10" Padding="14,10" Margin="0,12,0,0" Visibility="Collapsed">
+                                <Border x:Name="ScreenshotBanner" Background="#1A8B5CF6" BorderBrush="#40A855F7" BorderThickness="1" CornerRadius="10" Padding="12,8" Margin="0,10,0,0" Visibility="Collapsed">
                                     <DockPanel LastChildFill="True">
                                         <Button Content="Open Folder" DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Padding="10,4" FontSize="11" Click="OnOpenScreenshotsFolderClick" />
-                                        <TextBlock x:Name="ScreenshotBannerText" Text="" FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,8,0" />
+                                        <TextBlock x:Name="ScreenshotBannerText" Text="" FontSize="12" FontWeight="Medium" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,8,0" />
                                     </DockPanel>
                                 </Border>
-                                <Border x:Name="RecordingBanner" Background="{DynamicResource DangerSoftBrush}" BorderBrush="#66EF4444" BorderThickness="1" CornerRadius="10" Padding="14,10" Margin="0,12,0,0" Visibility="Collapsed">
+                                <Border x:Name="RecordingBanner" Background="{DynamicResource DangerSoftBrush}" BorderBrush="#66EF4444" BorderThickness="1" CornerRadius="10" Padding="12,8" Margin="0,10,0,0" Visibility="Collapsed">
                                     <DockPanel LastChildFill="True">
                                         <Button Content="Stop" DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Padding="12,4" FontSize="11" Click="OnStopRecordingClick" />
                                         <TextBlock x:Name="RecordingBannerText" Text="REC 00:00 — Recording screen" FontSize="12" FontWeight="SemiBold" Foreground="#FCA5A5" VerticalAlignment="Center" />
                                     </DockPanel>
                                 </Border>
-                                <Border x:Name="ClipboardBanner" Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="10" Padding="14,10" Margin="0,12,0,0" Visibility="Collapsed">
-                                    <TextBlock x:Name="ClipboardBannerText" Text="Clipboard synced from phone" FontSize="12" />
+                                <Border x:Name="ClipboardBanner" Background="{DynamicResource AccentSoftBrush}" BorderBrush="#4007BEB8" BorderThickness="1" CornerRadius="10" Padding="12,8" Margin="0,10,0,0" Visibility="Collapsed">
+                                    <TextBlock x:Name="ClipboardBannerText" Text="Clipboard synced from phone" FontSize="12" FontWeight="Medium" />
                                 </Border>
                             </StackPanel>
+                        </Border>
 
-                            <Border Grid.Column="1" Width="190" Height="190" CornerRadius="16" Background="{DynamicResource BgBrush}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" Padding="12" VerticalAlignment="Top">
-                                <Grid>
-                                    <StackPanel x:Name="QrPlaceholderText" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                        <Viewbox Width="38" Height="38" Margin="0,0,0,10" Opacity="0.45">
-                                            <Canvas Width="24" Height="24">
-                                                <Rectangle Canvas.Left="3" Canvas.Top="3" Width="7" Height="7" RadiusX="1" RadiusY="1" Stroke="#94A3B8" StrokeThickness="1.8" />
-                                                <Rectangle Canvas.Left="14" Canvas.Top="3" Width="7" Height="7" RadiusX="1" RadiusY="1" Stroke="#94A3B8" StrokeThickness="1.8" />
-                                                <Rectangle Canvas.Left="3" Canvas.Top="14" Width="7" Height="7" RadiusX="1" RadiusY="1" Stroke="#94A3B8" StrokeThickness="1.8" />
-                                                <Rectangle Canvas.Left="14" Canvas.Top="14" Width="3" Height="3" Fill="#94A3B8" />
-                                                <Rectangle Canvas.Left="18" Canvas.Top="18" Width="3" Height="3" Fill="#94A3B8" />
-                                            </Canvas>
-                                        </Viewbox>
-                                        <TextBlock Text="QR inactive" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center" />
+                        <!-- Right Column: Compact QR Pairing Card -->
+                        <Border Grid.Column="2" Style="{StaticResource SurfaceCard}">
+                            <StackPanel HorizontalAlignment="Center">
+                                <TextBlock Text="PAIRING" FontSize="9.5" FontWeight="Bold" Foreground="#A855F7" HorizontalAlignment="Center" Margin="0,0,0,2" />
+                                <TextBlock Text="Scan to Connect" FontSize="17" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                                <TextBlock x:Name="PairingWindowText" Text="Off by default (120s window)" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center" Margin="0,2,0,12" />
+
+                                <Border Width="168" Height="168" CornerRadius="18" Background="{DynamicResource BgBrush}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" Padding="10" Margin="0,0,0,12">
+                                    <Grid>
+                                        <StackPanel x:Name="QrPlaceholderText" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <Viewbox Width="42" Height="42" Margin="0,0,0,8" Opacity="0.65">
+                                                <Canvas Width="24" Height="24">
+                                                    <Rectangle Canvas.Left="3" Canvas.Top="3" Width="7" Height="7" RadiusX="1.8" RadiusY="1.8" Fill="#30A855F7" Stroke="#A855F7" StrokeThickness="1.8" />
+                                                    <Rectangle Canvas.Left="14" Canvas.Top="3" Width="7" Height="7" RadiusX="1.8" RadiusY="1.8" Fill="#3007BEB8" Stroke="#2DD4BF" StrokeThickness="1.8" />
+                                                    <Rectangle Canvas.Left="3" Canvas.Top="14" Width="7" Height="7" RadiusX="1.8" RadiusY="1.8" Fill="#303B82F6" Stroke="#60A5FA" StrokeThickness="1.8" />
+                                                    <Rectangle Canvas.Left="14" Canvas.Top="14" Width="3" Height="3" RadiusX="0.8" RadiusY="0.8" Fill="#2DD4BF" />
+                                                    <Rectangle Canvas.Left="18" Canvas.Top="18" Width="3" Height="3" RadiusX="0.8" RadiusY="0.8" Fill="#A855F7" />
+                                                </Canvas>
+                                            </Viewbox>
+                                            <TextBlock Text="QR inactive" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center" />
+                                        </StackPanel>
+                                        <Image x:Name="QrImage" Stretch="Uniform" Visibility="Collapsed" />
+                                    </Grid>
+                                </Border>
+
+                                <Button x:Name="TogglePairingButton" Content="Start Pairing Mode" Style="{StaticResource AccentButton}" HorizontalAlignment="Stretch" Click="OnTogglePairingClick" IsEnabled="False" Margin="0,0,0,6" />
+                                <UniformGrid Columns="2" HorizontalAlignment="Stretch">
+                                    <Button x:Name="ResetPairingButton" Content="Reset" Style="{StaticResource GhostButton}" FontSize="11" Padding="8,6" Click="OnResetPairingClick" IsEnabled="False" Margin="0,0,3,0" />
+                                    <Button x:Name="CopyQrButton" Content="Copy URI" Style="{StaticResource GhostButton}" FontSize="11" Padding="8,6" Click="OnCopyQrUriClick" IsEnabled="False" Margin="3,0,0,0" />
+                                </UniformGrid>
+                                <TextBox x:Name="QrUriBox" IsReadOnly="True" FontSize="10" TextWrapping="Wrap" Visibility="Collapsed" Margin="0,8,0,0" />
+
+                                <Border x:Name="ApprovalPanel" Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1.5" CornerRadius="12" Padding="12" Margin="0,10,0,0" Visibility="Collapsed">
+                                    <StackPanel>
+                                        <TextBlock x:Name="ApprovalHeaderText" Text="Incoming Pairing" FontSize="13" FontWeight="SemiBold" />
+                                        <TextBlock x:Name="ApprovalDetailText" Text="" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,4" />
+                                        <TextBlock x:Name="SasCodeText" Text="" FontSize="24" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Margin="0,2,0,8" />
+                                        <UniformGrid Columns="2">
+                                            <Button Content="Approve" Style="{StaticResource AccentButton}" FontSize="11" Click="OnApprovePairingClick" Margin="0,0,3,0" />
+                                            <Button Content="Reject" Style="{StaticResource GhostButton}" FontSize="11" Click="OnRejectPairingClick" Margin="3,0,0,0" />
+                                        </UniformGrid>
                                     </StackPanel>
-                                    <Image x:Name="QrImage" Stretch="Uniform" Visibility="Collapsed" />
-                                </Grid>
-                            </Border>
-                        </Grid>
-                    </Border>
-
-                    <!-- Paired Devices -->
-                    <Border Style="{StaticResource SurfaceCard}" Margin="0,0,0,18">
-                        <StackPanel>
-                            <TextBlock Text="TRUSTED HOSTS" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Margin="0,0,0,4" />
-                            <TextBlock Text="Paired Devices" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,3" />
-                            <TextBlock Text="Keys are encrypted locally with Windows DPAPI (CurrentUser)." FontSize="12" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,14" />
-                            <ListBox x:Name="DevicesListBox" Background="Transparent" BorderThickness="0" MinHeight="48">
-                                <ListBox.ItemContainerStyle>
-                                    <Style TargetType="ListBoxItem">
-                                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                                        <Setter Property="Padding" Value="0" />
-                                        <Setter Property="Margin" Value="0,0,0,8" />
-                                        <Setter Property="Template">
-                                            <Setter.Value>
-                                                <ControlTemplate TargetType="ListBoxItem">
-                                                    <ContentPresenter />
-                                                </ControlTemplate>
-                                            </Setter.Value>
-                                        </Setter>
-                                    </Style>
-                                </ListBox.ItemContainerStyle>
-                                <ListBox.ItemTemplate>
-                                    <DataTemplate>
-                                        <Border Background="{DynamicResource BgBrush}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="12" Padding="14,12">
-                                            <DockPanel LastChildFill="True">
-                                                <Button Content="Revoke" DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Padding="14,6" FontSize="11.5" Tag="{Binding DeviceId}" Click="OnRevokeDeviceClick" />
-                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                    <Border Style="{StaticResource IconBadge}" Width="38" Height="38" CornerRadius="10" Background="#2022C55E" Margin="0,0,12,0">
-                                                        <Viewbox Width="18" Height="18">
-                                                            <Canvas Width="24" Height="24">
-                                                                <Rectangle Canvas.Left="5" Canvas.Top="2" Width="14" Height="20" RadiusX="2.5" RadiusY="2.5" Stroke="#4ADE80" StrokeThickness="2" />
-                                                                <Line X1="12" Y1="18" X2="12.01" Y2="18" Stroke="#4ADE80" StrokeThickness="2.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
-                                                            </Canvas>
-                                                        </Viewbox>
-                                                    </Border>
-                                                    <StackPanel VerticalAlignment="Center">
-                                                        <TextBlock Text="{Binding DeviceName}" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" />
-                                                        <TextBlock Text="{Binding DeviceId}" FontSize="11" FontFamily="Consolas, Cascadia Mono" Foreground="{DynamicResource TextMutedBrush}" />
-                                                    </StackPanel>
-                                                </StackPanel>
-                                            </DockPanel>
-                                        </Border>
-                                    </DataTemplate>
-                                </ListBox.ItemTemplate>
-                            </ListBox>
-                        </StackPanel>
-                    </Border>
+                                </Border>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
 
                     <!-- Quick Features & Shortcuts Grid -->
                     <TextBlock Text="QUICK ACTIONS &amp; FEATURES" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource TextMutedBrush}" Margin="4,0,0,10" />
@@ -1055,13 +1082,12 @@
                     </DockPanel>
 
                     <WrapPanel x:Name="PhoneFolderTabs" Visibility="Collapsed">
-                        <Button Content="Camera" Tag="Camera" Style="{StaticResource AccentButton}" Padding="12,6" FontSize="11.5" Margin="0,0,6,4" Click="OnPhoneRootTabClick" />
-                        <Button Content="Pictures" Tag="Pictures" Style="{StaticResource GhostButton}" Padding="12,6" FontSize="11.5" Margin="0,0,6,4" Click="OnPhoneRootTabClick" />
+                        <Button Content="Pictures" Tag="Pictures" Style="{StaticResource AccentButton}" Padding="12,6" FontSize="11.5" Margin="0,0,6,4" Click="OnPhoneRootTabClick" />
                         <Button Content="Videos" Tag="Videos" Style="{StaticResource GhostButton}" Padding="12,6" FontSize="11.5" Margin="0,0,6,4" Click="OnPhoneRootTabClick" />
                         <Button Content="Downloads" Tag="Downloads" Style="{StaticResource GhostButton}" Padding="12,6" FontSize="11.5" Margin="0,0,6,4" Click="OnPhoneRootTabClick" />
                         <Button Content="Documents" Tag="Documents" Style="{StaticResource GhostButton}" Padding="12,6" FontSize="11.5" Margin="0,0,6,4" Click="OnPhoneRootTabClick" />
                         <Border Background="{DynamicResource SurfaceAltBrush}" CornerRadius="7" Padding="10,4" Margin="8,0,0,4" VerticalAlignment="Center">
-                            <TextBlock x:Name="PhoneBreadcrumbText" Text="/Camera" FontSize="11.5" FontFamily="Consolas, Cascadia Mono" Foreground="{DynamicResource TextMutedBrush}" />
+                            <TextBlock x:Name="PhoneBreadcrumbText" Text="/Pictures" FontSize="11.5" FontFamily="Consolas, Cascadia Mono" Foreground="{DynamicResource TextMutedBrush}" />
                         </Border>
                     </WrapPanel>
                 </StackPanel>
@@ -1144,133 +1170,269 @@
                 </ScrollViewer>
             </DockPanel>
 
-            <!-- 4. STUDIO PHONE CAMERA & WIRELESS MIC VIEW -->
-            <DockPanel x:Name="CameraPanel" LastChildFill="True" Visibility="Collapsed">
-                <StackPanel DockPanel.Dock="Top" Margin="0,0,0,14">
-                    <DockPanel Margin="0,0,0,12">
-                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Grid Margin="0,0,8,0">
-                                <Button x:Name="CameraResBtn" Content="720p (15 fps)  ▾" Style="{StaticResource GhostButton}" MinWidth="138" Click="OnCameraResButtonClick" />
-                                <Popup x:Name="CameraResPopup" PlacementTarget="{Binding ElementName=CameraResBtn}" Placement="Bottom" StaysOpen="False" AllowsTransparency="True">
-                                    <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="10" Padding="5" MinWidth="156" Margin="0,4,0,0">
-                                        <StackPanel>
-                                            <Button Content="720p (15 fps)" Tag="720p|15" Style="{StaticResource PickerRowButton}" Click="OnCameraResOptionClick" />
-                                            <Button Content="720p (30 fps)" Tag="720p|30" Style="{StaticResource PickerRowButton}" Click="OnCameraResOptionClick" />
-                                            <Button Content="1080p (15 fps)" Tag="1080p|15" Style="{StaticResource PickerRowButton}" Click="OnCameraResOptionClick" />
-                                        </StackPanel>
-                                    </Border>
-                                </Popup>
-                            </Grid>
-                            <Button x:Name="CameraStartStopBtn" Content="Start Camera" Style="{StaticResource AccentButton}" Margin="0,0,6,0" Click="OnCameraStartStopClick" />
-                            <Button Content="Pop Out" Style="{StaticResource GhostButton}" Click="OnCameraPopOutClick" />
-                        </StackPanel>
-                        <StackPanel Orientation="Horizontal">
-                            <Border Style="{StaticResource HeaderIconBadge}" Background="#20EC4899">
-                                <Viewbox Width="22" Height="22">
-                                    <Canvas Width="24" Height="24">
-                                        <Path Data="M23,7 L16,12 L23,17 Z" Stroke="#F472B6" StrokeThickness="2" StrokeLineJoin="Round" />
-                                        <Rectangle Canvas.Left="1" Canvas.Top="5" Width="15" Height="14" RadiusX="2.5" RadiusY="2.5" Stroke="#F472B6" StrokeThickness="2" />
-                                    </Canvas>
-                                </Viewbox>
-                            </Border>
-                            <StackPanel VerticalAlignment="Center">
-                                <TextBlock Text="Phone Camera &amp; Mic" FontSize="25" FontWeight="Bold" />
-                                <TextBlock x:Name="CameraStatusText" Text="Idle — Connect your Android phone and click Start Camera." FontSize="12.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,0" />
-                            </StackPanel>
-                        </StackPanel>
-                    </DockPanel>
+            <!-- 4. STUDIO PHONE CAMERA & WIRELESS MIC VIEW (2-Column Balanced Layout) -->
+            <Grid x:Name="CameraPanel" Visibility="Collapsed" MaxWidth="1040" HorizontalAlignment="Stretch" VerticalAlignment="Top">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
 
-                    <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="12" Padding="14,10">
-                        <DockPanel LastChildFill="True">
-                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                <Button x:Name="EnableVcamBtn" Content="Enable Virtual Camera (Admin)" Style="{StaticResource AccentButton}" FontSize="11.5" Padding="12,6" Margin="0,0,6,0" Click="OnInstallVcamClick" />
-                                <Button Content="Uninstall" Style="{StaticResource GhostButton}" FontSize="11.5" Padding="12,6" Click="OnUninstallVcamClick" />
-                            </StackPanel>
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <Ellipse Width="8" Height="8" Fill="#F472B6" Margin="0,0,10,0" VerticalAlignment="Center" />
-                                <TextBlock x:Name="VcamStatusText" Text="Virtual Camera: Not Registered" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" />
-                            </StackPanel>
-                        </DockPanel>
-                    </Border>
-                </StackPanel>
+                <!-- Clean Header -->
+                <DockPanel Grid.Row="0" Margin="0,0,0,18">
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button x:Name="CameraStartStopBtn" Content="Start Camera" Style="{StaticResource AccentButton}" Padding="18,9" Margin="0,0,8,0" Click="OnCameraStartStopClick" />
+                        <Button Content="Pop Out" Style="{StaticResource GhostButton}" Padding="14,9" Click="OnCameraPopOutClick" />
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal">
+                        <Border Style="{StaticResource HeaderIconBadge}" Background="#20EC4899">
+                            <Viewbox Width="22" Height="22">
+                                <Canvas Width="24" Height="24">
+                                    <Path Data="M23,7 L16,12 L23,17 Z" Stroke="#F472B6" StrokeThickness="2" StrokeLineJoin="Round" />
+                                    <Rectangle Canvas.Left="1" Canvas.Top="5" Width="15" Height="14" RadiusX="2.5" RadiusY="2.5" Stroke="#F472B6" StrokeThickness="2" />
+                                </Canvas>
+                            </Viewbox>
+                        </Border>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="Phone Camera &amp; Mic" FontSize="24" FontWeight="Bold" />
+                            <TextBlock x:Name="CameraStatusText" Text="Idle — Connect your Android phone and click Start Camera." FontSize="12.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,0" />
+                        </StackPanel>
+                    </StackPanel>
+                </DockPanel>
 
-                <!-- Studio Bottom Control & Wireless Mic Mixer -->
-                <StackPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
-                    <Border Style="{StaticResource SurfaceCard}" Padding="18,14" Margin="0,0,0,12">
-                        <StackPanel>
-                            <DockPanel LastChildFill="True">
-                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
-                                    <TextBlock Text="GAIN" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" Margin="0,0,8,0" />
-                                    <Slider x:Name="MicGainSlider" Width="88" Minimum="0.5" Maximum="3.0" Value="1.0" VerticalAlignment="Center" Margin="0,0,14,0" ValueChanged="OnMicGainChanged" />
-                                    <TextBlock Text="LEVEL" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" Margin="0,0,8,0" />
-                                    <Border CornerRadius="5" ClipToBounds="True" Background="{DynamicResource BgBrush}" Width="120" Height="10">
-                                        <ProgressBar x:Name="MicLevelBar" Minimum="0" Maximum="100" Value="0" Foreground="{DynamicResource AccentBrush}" Background="Transparent" BorderThickness="0" />
-                                    </Border>
-                                </StackPanel>
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Border Width="34" Height="34" CornerRadius="10" Background="#2022C55E" Margin="0,0,10,0">
-                                        <Viewbox Width="17" Height="17">
+                <!-- Balanced 2-Column Studio Body -->
+                <Grid Grid.Row="1">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="18" />
+                        <ColumnDefinition Width="320" />
+                    </Grid.ColumnDefinitions>
+
+                    <!-- Left Column: Framed 16:9 Viewfinder + Compact Dock -->
+                    <StackPanel Grid.Column="0">
+                        <Border Background="#090B0E" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="16" ClipToBounds="True" Height="390">
+                            <Grid>
+                                <StackPanel x:Name="CameraPlaceholderText" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Border Width="62" Height="62" CornerRadius="18" Background="#14FFFFFF" HorizontalAlignment="Center" Margin="0,0,0,12">
+                                        <Viewbox Width="28" Height="28">
                                             <Canvas Width="24" Height="24">
-                                                <Rectangle Canvas.Left="9" Canvas.Top="2" Width="6" Height="11" RadiusX="3" RadiusY="3" Stroke="#4ADE80" StrokeThickness="2" />
-                                                <Path Data="M19,10 V12 A7,7 0 0,1 5,12 V10 M12,19 V23 M8,23 H16" Stroke="#4ADE80" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                                <Path Data="M23,7 L16,12 L23,17 Z" Stroke="#64748B" StrokeThickness="1.8" StrokeLineJoin="Round" />
+                                                <Rectangle Canvas.Left="1" Canvas.Top="5" Width="15" Height="14" RadiusX="2.5" RadiusY="2.5" Stroke="#64748B" StrokeThickness="1.8" />
                                             </Canvas>
                                         </Viewbox>
                                     </Border>
-                                    <TextBlock Text="Mic Output:" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0" />
-                                    <Grid>
-                                        <Button x:Name="AudioOutputBtn" Content="Select output  ▾" Style="{StaticResource GhostButton}" MinWidth="210" HorizontalContentAlignment="Left" Click="OnAudioOutputButtonClick" />
-                                        <Popup x:Name="AudioOutputPopup" PlacementTarget="{Binding ElementName=AudioOutputBtn}" Placement="Top" StaysOpen="False" AllowsTransparency="True">
-                                            <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="10" Padding="5" MinWidth="280" Margin="0,0,0,4">
-                                                <ScrollViewer MaxHeight="220" VerticalScrollBarVisibility="Auto">
-                                                    <StackPanel x:Name="AudioOutputItemsPanel" />
-                                                </ScrollViewer>
-                                            </Border>
-                                        </Popup>
-                                    </Grid>
-                                    <Button x:Name="CameraMicBtn" Content="Mute Mic" Style="{StaticResource GhostButton}" Margin="8,0,0,0" Click="OnCameraMuteMicClick" />
+                                    <TextBlock Text="Camera preview offline" FontSize="14.5" FontWeight="SemiBold" Foreground="#CBD5E1" HorizontalAlignment="Center" />
+                                    <TextBlock Text="Click Start Camera to stream from your phone" FontSize="12" Foreground="#64748B" HorizontalAlignment="Center" Margin="0,4,0,0" />
                                 </StackPanel>
-                            </DockPanel>
-                            <Border x:Name="VbCableBanner" Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="10" Padding="12,9" Margin="0,10,0,0" Visibility="Collapsed">
-                                <DockPanel LastChildFill="True">
-                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                        <Button Content="Download VB-CABLE" Style="{StaticResource AccentButton}" FontSize="10.5" Padding="11,5" Margin="0,0,6,0" Click="OnDownloadVbCableClick" />
-                                        <Button Content="Refresh Devices" Style="{StaticResource GhostButton}" FontSize="10.5" Padding="11,5" Click="OnRefreshAudioDevicesClick" />
-                                    </StackPanel>
-                                    <TextBlock Text="Install free VB-CABLE once so Zoom, Meet, or Discord see your phone as a wireless microphone." FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,8,0" />
-                                </DockPanel>
-                            </Border>
-                        </StackPanel>
-                    </Border>
+                                <Image x:Name="CameraPreviewImage" Stretch="Uniform" />
+                            </Grid>
+                        </Border>
 
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                        <Button Content="Switch Lens (Front/Back)" Style="{StaticResource GhostButton}" Margin="0,0,10,0" Padding="16,9" Click="OnCameraSwitchLensClick" />
-                        <Button x:Name="CameraTorchBtn" Content="Toggle Torch" Style="{StaticResource GhostButton}" Margin="0,0,10,0" Padding="16,9" Click="OnCameraToggleTorchClick" />
-                        <Button Content="Take Snapshot" Style="{StaticResource AccentButton}" Padding="18,9" Click="OnCameraSnapshotClick" />
+                        <!-- Sleek Camera Action Dock -->
+                        <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="14" Padding="10,8" HorizontalAlignment="Center" Margin="0,12,0,0">
+                            <StackPanel Orientation="Horizontal">
+                                <Button Content="Flip Lens" Style="{StaticResource GhostButton}" Margin="0,0,6,0" Padding="14,7" Click="OnCameraSwitchLensClick" />
+                                <Button x:Name="CameraTorchBtn" Content="Torch" Style="{StaticResource GhostButton}" Margin="0,0,6,0" Padding="14,7" Click="OnCameraToggleTorchClick" />
+                                <Button Content="Snapshot" Style="{StaticResource AccentButton}" Padding="16,7" Click="OnCameraSnapshotClick" />
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
-                </StackPanel>
 
-                <!-- Sleek Rounded Viewfinder Stage -->
-                <Border Background="#000000" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="18" ClipToBounds="True">
-                    <Grid>
-                        <StackPanel x:Name="CameraPlaceholderText" HorizontalAlignment="Center" VerticalAlignment="Center">
-                            <Border Width="64" Height="64" CornerRadius="20" Background="#14FFFFFF" HorizontalAlignment="Center" Margin="0,0,0,14">
-                                <Viewbox Width="30" Height="30">
+                    <!-- Right Column: Compact Video & Wireless Mic Controls -->
+                    <StackPanel Grid.Column="2">
+                        <!-- Video Feed Card -->
+                        <Border Style="{StaticResource SurfaceCard}" Padding="16,14" Margin="0,0,0,12">
+                            <StackPanel>
+                                <TextBlock Text="VIDEO FEED" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Margin="0,0,0,8" />
+                                <Grid Margin="0,0,0,10">
+                                    <Button x:Name="CameraResBtn" Content="720p (15 fps)  ▾" Style="{StaticResource GhostButton}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="OnCameraResButtonClick" />
+                                    <Popup x:Name="CameraResPopup" PlacementTarget="{Binding ElementName=CameraResBtn}" Placement="Bottom" StaysOpen="False" AllowsTransparency="True">
+                                        <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="10" Padding="5" MinWidth="220" Margin="0,4,0,0">
+                                            <StackPanel>
+                                                <Button Content="720p (15 fps)" Tag="720p|15" Style="{StaticResource PickerRowButton}" Click="OnCameraResOptionClick" />
+                                                <Button Content="720p (30 fps)" Tag="720p|30" Style="{StaticResource PickerRowButton}" Click="OnCameraResOptionClick" />
+                                                <Button Content="1080p (15 fps)" Tag="1080p|15" Style="{StaticResource PickerRowButton}" Click="OnCameraResOptionClick" />
+                                            </StackPanel>
+                                        </Border>
+                                    </Popup>
+                                </Grid>
+                                <DockPanel LastChildFill="True">
+                                    <Ellipse Width="7" Height="7" Fill="#F472B6" Margin="0,0,8,0" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="VcamStatusText" Text="Direct Preview Ready" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                </DockPanel>
+                                <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                                    <Button x:Name="EnableVcamBtn" Content="Enable Virtual Cam" Style="{StaticResource GhostButton}" FontSize="11" Padding="10,5" Margin="0,0,6,0" Click="OnInstallVcamClick" />
+                                    <Button Content="Uninstall" Style="{StaticResource GhostButton}" FontSize="11" Padding="10,5" Click="OnUninstallVcamClick" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Wireless Mic Card -->
+                        <Border Style="{StaticResource SurfaceCard}" Padding="16,14">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,10">
+                                    <Button x:Name="CameraMicBtn" DockPanel.Dock="Right" Content="Mute Mic" Style="{StaticResource GhostButton}" FontSize="11" Padding="10,5" Click="OnCameraMuteMicClick" />
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Border Width="28" Height="28" CornerRadius="8" Background="#2022C55E" Margin="0,0,8,0">
+                                            <Viewbox Width="15" Height="15">
+                                                <Canvas Width="24" Height="24">
+                                                    <Rectangle Canvas.Left="9" Canvas.Top="2" Width="6" Height="11" RadiusX="3" RadiusY="3" Stroke="#4ADE80" StrokeThickness="2" />
+                                                    <Path Data="M19,10 V12 A7,7 0 0,1 5,12 V10 M12,19 V23 M8,23 H16" Stroke="#4ADE80" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                                </Canvas>
+                                            </Viewbox>
+                                        </Border>
+                                        <TextBlock Text="WIRELESS MIC" FontSize="10" FontWeight="Bold" Foreground="#4ADE80" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </DockPanel>
+
+                                <TextBlock Text="Direct Audio Output (No driver needed)" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,6" />
+                                <Grid Margin="0,0,0,12">
+                                    <Button x:Name="AudioOutputBtn" Content="Select output  ▾" Style="{StaticResource GhostButton}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="OnAudioOutputButtonClick" />
+                                    <Popup x:Name="AudioOutputPopup" PlacementTarget="{Binding ElementName=AudioOutputBtn}" Placement="Bottom" StaysOpen="False" AllowsTransparency="True">
+                                        <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="10" Padding="5" MinWidth="280" Margin="0,4,0,0">
+                                            <ScrollViewer MaxHeight="220" VerticalScrollBarVisibility="Auto">
+                                                <StackPanel x:Name="AudioOutputItemsPanel" />
+                                            </ScrollViewer>
+                                        </Border>
+                                    </Popup>
+                                </Grid>
+
+                                <DockPanel Margin="0,0,0,4">
+                                    <TextBlock Text="GAIN" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                                    <Slider x:Name="MicGainSlider" Margin="10,0,0,0" Minimum="0.5" Maximum="3.0" Value="1.0" VerticalAlignment="Center" ValueChanged="OnMicGainChanged" />
+                                </DockPanel>
+                                <DockPanel Margin="0,6,0,0">
+                                    <TextBlock Text="LEVEL" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                    <Border CornerRadius="5" ClipToBounds="True" Background="{DynamicResource BgBrush}" Height="8">
+                                        <ProgressBar x:Name="MicLevelBar" Minimum="0" Maximum="100" Value="0" Foreground="{DynamicResource AccentBrush}" Background="Transparent" BorderThickness="0" />
+                                    </Border>
+                                </DockPanel>
+
+                                <!-- Subtle Optional Virtual Mic Helper (No Blocking Nag!) -->
+                                <Border x:Name="VbCableBanner" Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="10" Padding="10,8" Margin="0,14,0,0" Visibility="Collapsed">
+                                    <StackPanel>
+                                        <TextBlock Text="Optional: use phone mic inside Zoom / Meet / Discord via virtual audio cable." FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,0,0,6" />
+                                        <StackPanel Orientation="Horizontal">
+                                            <Button Content="Get VB-CABLE" Style="{StaticResource GhostButton}" FontSize="10" Padding="8,4" Margin="0,0,6,0" Click="OnDownloadVbCableClick" />
+                                            <Button Content="Refresh" Style="{StaticResource GhostButton}" FontSize="10" Padding="8,4" Click="OnRefreshAudioDevicesClick" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </Grid>
+            </Grid>
+
+            <!-- 4B. MODERN CLIPBOARD HISTORY VIEW (Balanced Centered Column, Desk | Phone) -->
+            <DockPanel x:Name="ClipboardPanel" Visibility="Collapsed" LastChildFill="True" MaxWidth="740" HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
+                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,16">
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button Content="Send Desk Clip" Style="{StaticResource AccentButton}" Padding="14,8" Margin="0,0,8,0" Click="OnSendDeskClipboardToPhoneClick" />
+                        <Button Content="Clear" Style="{StaticResource GhostButton}" Padding="12,8" Click="OnDeskClipboardClearClick" />
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal">
+                        <Border Style="{StaticResource HeaderIconBadge}" Background="#2414B8A6">
+                            <Viewbox Width="22" Height="22">
+                                <Canvas Width="24" Height="24">
+                                    <Path Data="M5,6 Q5,4 7,4 H17 Q19,4 19,6 V19 Q19,21 17,21 H7 Q5,21 5,19 Z" Fill="#402DD4BF" />
+                                    <Path Data="M9,4 H7 Q5,4 5,6 V19 Q5,21 7,21 H17 Q19,21 19,19 V6 Q19,4 17,4 H15" Stroke="#2DD4BF" StrokeThickness="2" StrokeLineJoin="Round" />
+                                    <Rectangle Canvas.Left="9" Canvas.Top="2.5" Width="6" Height="3.5" RadiusX="1" RadiusY="1" Stroke="#2DD4BF" StrokeThickness="2" />
+                                    <Line X1="8.5" Y1="11.5" X2="15.5" Y2="11.5" Stroke="#2DD4BF" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                    <Line X1="8.5" Y1="15.5" X2="13" Y2="15.5" Stroke="#2DD4BF" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                </Canvas>
+                            </Viewbox>
+                        </Border>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="Clipboard" FontSize="24" FontWeight="Bold" />
+                            <TextBlock Text="Synced text across PC &amp; Android • local only" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" />
+                        </StackPanel>
+                    </StackPanel>
+                </DockPanel>
+
+                <!-- Floating Compact Pill Composer Bar -->
+                <Border DockPanel.Dock="Bottom" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="24" Padding="16,6,6,6" Margin="0,14,0,0">
+                    <DockPanel LastChildFill="True">
+                        <Button DockPanel.Dock="Right" Style="{StaticResource AccentButton}" Width="38" Height="38" Padding="0" Margin="10,0,0,0" ToolTip="Send to phone" Click="OnSendManualClipClick">
+                            <Viewbox Width="17" Height="17">
+                                <Canvas Width="24" Height="24">
+                                    <Path Data="M12,19 V5 M6,11 L12,5 L18,11" Stroke="{DynamicResource AccentTextBrush}" StrokeThickness="2.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+                                </Canvas>
+                            </Viewbox>
+                        </Button>
+                        <Grid>
+                            <TextBlock x:Name="DeskManualClipPlaceholder" Text="Type or paste text to send to phone..." FontSize="13" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" IsHitTestVisible="False" Margin="4,0,0,0" />
+                            <TextBox x:Name="DeskManualClipBox" BorderThickness="0" Background="Transparent" Foreground="{DynamicResource TextPrimaryBrush}" CaretBrush="{DynamicResource AccentBrush}" FontSize="13" Padding="4,8" VerticalContentAlignment="Center" TextChanged="OnDeskManualClipTextChanged" />
+                        </Grid>
+                    </DockPanel>
+                </Border>
+
+                <!-- Centered Segmented Pill Tabs -->
+                <Border DockPanel.Dock="Top" Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="12" Padding="3" Width="320" HorizontalAlignment="Center" Margin="0,0,0,14">
+                    <UniformGrid Columns="2">
+                        <Button x:Name="ClipTabDeskBtn" Style="{StaticResource AccentButton}" FontSize="12" Padding="10,7" Margin="0,0,2,0" Click="OnClipTabDeskClick">
+                            <StackPanel Orientation="Horizontal">
+                                <Viewbox Width="15" Height="15" Margin="0,0,6,0">
                                     <Canvas Width="24" Height="24">
-                                        <Path Data="M23,7 L16,12 L23,17 Z" Stroke="#64748B" StrokeThickness="1.8" StrokeLineJoin="Round" />
-                                        <Rectangle Canvas.Left="1" Canvas.Top="5" Width="15" Height="14" RadiusX="2.5" RadiusY="2.5" Stroke="#64748B" StrokeThickness="1.8" />
+                                        <Rectangle Canvas.Left="2" Canvas.Top="3" Width="20" Height="14" RadiusX="2.5" RadiusY="2.5" Fill="#4060A5FA" Stroke="#60A5FA" StrokeThickness="2" />
+                                        <Line X1="8" Y1="21" X2="16" Y2="21" Stroke="#60A5FA" StrokeThickness="2" />
+                                        <Line X1="12" Y1="17" X2="12" Y2="21" Stroke="#60A5FA" StrokeThickness="2" />
+                                    </Canvas>
+                                </Viewbox>
+                                <TextBlock Text="Desk Clips" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="ClipTabPhoneBtn" Style="{StaticResource GhostButton}" FontSize="12" Padding="10,7" Margin="2,0,0,0" Click="OnClipTabPhoneClick">
+                            <StackPanel Orientation="Horizontal">
+                                <Viewbox Width="15" Height="15" Margin="0,0,6,0">
+                                    <Canvas Width="24" Height="24">
+                                        <Rectangle Canvas.Left="6" Canvas.Top="2" Width="12" Height="20" RadiusX="2.5" RadiusY="2.5" Fill="#40C084FC" Stroke="#C084FC" StrokeThickness="2" />
+                                        <Line X1="10" Y1="18" X2="14" Y2="18" Stroke="#C084FC" StrokeThickness="2" />
+                                    </Canvas>
+                                </Viewbox>
+                                <TextBlock Text="Phone Clips" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                    </UniformGrid>
+                </Border>
+
+                <Border Style="{StaticResource SurfaceCard}" Padding="14">
+                    <Grid>
+                        <StackPanel x:Name="ClipboardEmptyState" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,48,0,48">
+                            <Border Width="54" Height="54" CornerRadius="16" Background="{DynamicResource AccentSoftBrush}" HorizontalAlignment="Center" Margin="0,0,0,10">
+                                <Viewbox Width="24" Height="24">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Data="M16,4 H18 A2,2 0 0,1 20,6 V20 A2,2 0 0,1 18,22 H6 A2,2 0 0,1 4,20 V6 A2,2 0 0,1 6,4 H8" Stroke="{DynamicResource AccentBrush}" StrokeThickness="2" StrokeLineJoin="Round" />
+                                        <Rectangle Canvas.Left="8" Canvas.Top="2" Width="8" Height="4" RadiusX="1" RadiusY="1" Stroke="{DynamicResource AccentBrush}" StrokeThickness="2" />
                                     </Canvas>
                                 </Viewbox>
                             </Border>
-                            <TextBlock Text="Camera preview offline" FontSize="15" FontWeight="SemiBold" Foreground="#CBD5E1" HorizontalAlignment="Center" />
-                            <TextBlock Text="Connect your phone and click Start Camera above" FontSize="12" Foreground="#64748B" HorizontalAlignment="Center" Margin="0,4,0,0" />
+                            <TextBlock x:Name="ClipboardEmptyTitle" Text="No desk clips yet" FontSize="14.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" HorizontalAlignment="Center" />
+                            <TextBlock x:Name="ClipboardEmptySub" Text="Click Send Desk Clip or type a note below." FontSize="12" Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center" Margin="0,4,0,0" />
                         </StackPanel>
-                        <Image x:Name="CameraPreviewImage" Stretch="Uniform" />
+                        <ListBox x:Name="ClipboardHistoryList" Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Border Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="12" Padding="14,10" Margin="0,0,0,8">
+                                    <DockPanel LastChildFill="True">
+                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                                            <Button Content="Copy" Tag="{Binding Text}" Style="{StaticResource GhostButton}" FontSize="11" Padding="10,5" Margin="0,0,6,0" Click="OnCopyClipItemClick" />
+                                            <Button Content="Send" Tag="{Binding Text}" Style="{StaticResource AccentButton}" FontSize="11" Padding="10,5" Click="OnSendClipItemClick" />
+                                        </StackPanel>
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding Text}" FontSize="13" TextWrapping="Wrap" MaxHeight="62" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextPrimaryBrush}" />
+                                            <TextBlock Text="{Binding Meta}" FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,4,0,0" />
+                                        </StackPanel>
+                                    </DockPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                        </ListBox>
                     </Grid>
                 </Border>
             </DockPanel>
 
             <!-- 5. REDESIGNED MODERN SETTINGS VIEW -->
-            <ScrollViewer x:Name="SettingsPanel" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+            <ScrollViewer x:Name="SettingsPanel" VerticalScrollBarVisibility="Auto" Visibility="Collapsed" Padding="0,0,10,0">
                 <StackPanel>
                     <DockPanel Margin="0,0,0,22">
                         <Border DockPanel.Dock="Right" Background="{DynamicResource AccentSoftBrush}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="20" Padding="14,7" VerticalAlignment="Center">
@@ -1481,6 +1643,42 @@
                                         <TextBlock Text="Keep server running when clicking ×" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" />
                                     </StackPanel>
                                 </DockPanel>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+
+                    <!-- GROUP 2B: Analog Gamepad (ViGEmBus) & Updates (Velopack) -->
+                    <Grid Margin="0,0,0,18">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="18" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <Border Grid.Column="0" Style="{StaticResource SurfaceCard}">
+                            <StackPanel>
+                                <TextBlock Text="ANALOG GAMEPAD (OPTIONAL)" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Margin="0,0,0,4" />
+                                <TextBlock Text="Xbox 360 (XInput)" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,8" />
+                                <TextBlock x:Name="VigemStatusText" Text="Checking ViGEmBus 1.22.0..." FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,6" TextWrapping="Wrap" />
+                                <TextBlock Text="Keyboard + Mouse (WASD) works with no driver. Optional ViGEmBus 1.22.0 enables analog Xbox 360 sticks/triggers. Note: ViGEmBus was archived on Nov 2, 2023 (still Microsoft-signed and working on Windows 10/11, no further patches, and visible to anti-cheat software)." FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,0,0,12" />
+                                <StackPanel Orientation="Horizontal">
+                                    <Button x:Name="InstallVigemBtn" Content="Install ViGEmBus 1.22.0" Style="{StaticResource GhostButton}" Margin="0,0,8,0" Click="OnInstallVigemClick" />
+                                    <Button Content="Refresh" Style="{StaticResource GhostButton}" Click="OnRefreshVigemClick" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Grid.Column="2" Style="{StaticResource SurfaceCard}">
+                            <StackPanel>
+                                <TextBlock Text="APP UPDATES (VELOPACK)" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Margin="0,0,0,4" />
+                                <TextBlock Text="Desktop Updates" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,8" />
+                                <TextBlock x:Name="AppVersionText" Text="Current version: 1.0.0" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,4" />
+                                <TextBlock x:Name="UpdateStatusText" Text="Checks GitHub Releases (no background telemetry)." FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,0,0,12" />
+                                <StackPanel Orientation="Horizontal">
+                                    <Button x:Name="CheckUpdatesBtn" Content="Check for Updates" Style="{StaticResource AccentButton}" Margin="0,0,8,0" Click="OnCheckUpdatesClick" />
+                                    <Button x:Name="DownloadUpdateBtn" Content="Download &amp; Restart" Style="{StaticResource GhostButton}" Margin="0,0,8,0" Visibility="Collapsed" Click="OnDownloadUpdateClick" />
+                                    <Button Content="Visit Website" Style="{StaticResource GhostButton}" Click="OnVisitWebsiteClick" />
+                                </StackPanel>
                             </StackPanel>
                         </Border>
                     </Grid>

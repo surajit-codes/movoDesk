@@ -12,6 +12,8 @@ using MovoDesk.Core;
 using MovoDesk.Infrastructure;
 using MovoDesk.Platform.Windows;
 using QRCoder;
+using Velopack;
+using Velopack.Sources;
 
 namespace MovoDesk.Desktop;
 
@@ -34,6 +36,9 @@ public partial class MainWindow : Window
     private PhoneCameraWindow? _cameraWindow;
     private readonly PhoneAudioPlayer _audioPlayer = new();
     private readonly VirtualCamBridge _vcamBridge = new();
+    private readonly ViGEmGamepadBackend _gamepadBackend = new();
+    private UpdateManager? _updateManager;
+    private UpdateInfo? _pendingUpdate;
     private string _selectedCameraRes = "720p";
     private int _selectedCameraFps = 15;
     private byte[]? _lastCameraJpeg;
@@ -43,7 +48,13 @@ public partial class MainWindow : Window
     private string _phoneStorageIp = "";
     private int _phoneStoragePort;
     private string _phoneStorageToken = "";
-    private string _phoneRoot = "Camera";
+    private int _phoneLoadSeq;
+    private bool _suppressSettingsSync;
+    private sealed record DeskClipItem(string Text, string Meta);
+    private readonly List<DeskClipItem> _deskClipHistory = [];
+    private readonly List<DeskClipItem> _phoneClipHistory = [];
+    private string _activeClipTab = "Desk";
+    private string _phoneRoot = "Pictures";
     private string _phonePath = "";
     private string _phoneSearch = "";
     private string _phoneViewMode = "List";
@@ -70,7 +81,10 @@ public partial class MainWindow : Window
             _deviceStore,
             EcdsaP256Verifier.Instance,
             new WindowsInputInjector(),
-            captureService: _captureService);
+            captureService: _captureService)
+        {
+            VirtualGamepadBackend = _gamepadBackend
+        };
         _wsServer = new MovoDeskWebSocketServer(_hostIdentity, _sessionManager, ShellThumbnailProvider.GetThumbnailJpeg);
         _mdns = new MdnsServiceAdvertiser();
         _bleServer = new BleGattServer(_hostIdentity, _deviceStore, _sessionManager);
@@ -147,6 +161,30 @@ public partial class MainWindow : Window
         _audioPlayer.LevelChanged += lvl => Dispatcher.BeginInvoke(() => MicLevelBar.Value = lvl);
         PopulateAudioOutputDevices();
         UpdateVcamStatusUi();
+        UpdateVigemStatusUi();
+        InitializeUpdateManager();
+        try
+        {
+            string themePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MovoDesk", "theme.txt");
+            string savedTheme = File.Exists(themePath) ? File.ReadAllText(themePath).Trim() : "VoltDark";
+            if (string.IsNullOrWhiteSpace(savedTheme)) savedTheme = "VoltDark";
+            ApplyTheme(savedTheme);
+            var active = (Style)FindResource("AccentButton");
+            var ghost = (Style)FindResource("GhostButton");
+            var accentBrush = (System.Windows.Media.Brush)FindResource("AccentBrush");
+            void SetStartPill(System.Windows.Controls.Button btn, bool on)
+            {
+                btn.Style = on ? active : ghost;
+                btn.Background = on ? accentBrush : System.Windows.Media.Brushes.Transparent;
+                btn.BorderThickness = new Thickness(0);
+            }
+            SetStartPill(ThemeVoltDarkBtn, savedTheme == "VoltDark");
+            SetStartPill(ThemeOledBtn, savedTheme == "SlateOled");
+            SetStartPill(ThemeCoralBtn, savedTheme == "CoralSlate");
+            SetStartPill(ThemePaperVoltBtn, savedTheme == "PaperVolt");
+            SetStartPill(ThemeLightBtn, savedTheme == "CleanLight");
+        }
+        catch { }
         _sessionManager.CameraStatusReceived += (active, lens, torchOn, micMuted, err) => Dispatcher.Invoke(() =>
         {
             _cameraActive = active;
@@ -192,12 +230,36 @@ public partial class MainWindow : Window
                 catch { }
             }
         });
+        _sessionManager.SettingsSyncReceived += (key, val) => Dispatcher.Invoke(() =>
+        {
+            _suppressSettingsSync = true;
+            try
+            {
+                switch (key)
+                {
+                    case "clipboardSync": AllowClipboardSyncCheckBox.IsChecked = val; break;
+                    case "screenshot": AllowScreenshotCheckBox.IsChecked = val; break;
+                    case "recording": AllowRecordingCheckBox.IsChecked = val; break;
+                    case "preview": AllowPreviewCheckBox.IsChecked = val; break;
+                    case "fileBrowsing": AllowFileBrowsingCheckBox.IsChecked = val; break;
+                }
+                OnConsentToggled(this, new RoutedEventArgs());
+            }
+            finally
+            {
+                _suppressSettingsSync = false;
+            }
+        });
         _sessionManager.ClipboardTextWriter = async text =>
         {
             return await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
             {
                 _lastClipboardHash = HashString("T:" + text);
                 var res = WindowsClipboardHelper.SetTextOnSta(text);
+                if (res.Ok && !string.IsNullOrWhiteSpace(text))
+                {
+                    RecordClipHistory(_phoneClipHistory, text, "From Phone");
+                }
                 ClipboardLogText.Text = res.Ok
                     ? $"[{DateTime.Now:HH:mm:ss}] RX text ({res.Bytes} B) — OK"
                     : $"[{DateTime.Now:HH:mm:ss}] RX text ({res.Bytes} B) — FAIL: {res.Reason}";
@@ -423,6 +485,14 @@ public partial class MainWindow : Window
         ShotDot.Fill = _sessionManager.CaptureConsent.AllowScreenshotCapture ? activeBrush : offBrush;
         ShotDescText.Text = _sessionManager.CaptureConsent.AllowScreenshotCapture ? "Active — saves PNG to Pictures\\MovoDesk" : "Off — saves to Pictures\\MovoDesk when enabled";
         RecDot.Fill = _sessionManager.CaptureConsent.AllowScreenRecording ? activeBrush : offBrush;
+        if (!_suppressSettingsSync)
+        {
+            _ = _sessionManager.SendCommandToActiveSessionAsync("settings.sync", new { key = "clipboardSync", value = _sessionManager.CaptureConsent.AllowClipboardSync });
+            _ = _sessionManager.SendCommandToActiveSessionAsync("settings.sync", new { key = "screenshot", value = _sessionManager.CaptureConsent.AllowScreenshotCapture });
+            _ = _sessionManager.SendCommandToActiveSessionAsync("settings.sync", new { key = "recording", value = _sessionManager.CaptureConsent.AllowScreenRecording });
+            _ = _sessionManager.SendCommandToActiveSessionAsync("settings.sync", new { key = "preview", value = _sessionManager.CaptureConsent.AllowScreenPreview });
+            _ = _sessionManager.SendCommandToActiveSessionAsync("settings.sync", new { key = "fileBrowsing", value = _sessionManager.CaptureConsent.AllowFileBrowsing });
+        }
         RecDescText.Text = _sessionManager.CaptureConsent.AllowScreenRecording ? "Active — saves frames to Videos\\MovoDesk" : "Off — saves frames to Videos\\MovoDesk";
         PrevDot.Fill = _sessionManager.CaptureConsent.AllowScreenPreview ? activeBrush : offBrush;
         PrevDescText.Text = _sessionManager.CaptureConsent.AllowScreenPreview ? "Active — streaming ~10 FPS JPEG on request" : "Off — ~10 FPS JPEG preview on phone";
@@ -621,6 +691,7 @@ public partial class MainWindow : Window
             {
                 StatusDot.Fill = new SolidColorBrush(System.Windows.Media.Color.FromRgb(7, 190, 184));
                 SessionStatusText.Text = $"{snapshot.ActiveDeviceName}{rtt}";
+                DisconnectReminderText.Visibility = Visibility.Visible;
             }
             else
             {
@@ -740,6 +811,7 @@ public partial class MainWindow : Window
         FilesHubCard.Visibility = page == "Files" ? Visibility.Visible : Visibility.Collapsed;
         BrowsePhonePanel.Visibility = page == "BrowsePhone" ? Visibility.Visible : Visibility.Collapsed;
         CameraPanel.Visibility = page == "Camera" ? Visibility.Visible : Visibility.Collapsed;
+        ClipboardPanel.Visibility = page == "Clipboard" ? Visibility.Visible : Visibility.Collapsed;
         SettingsPanel.Visibility = page == "Settings" ? Visibility.Visible : Visibility.Collapsed;
 
         var active = (Style)FindResource("NavButtonActive");
@@ -748,6 +820,7 @@ public partial class MainWindow : Window
         NavFilesBtn.Style = page == "Files" ? active : normal;
         NavBrowsePhoneBtn.Style = page == "BrowsePhone" ? active : normal;
         NavCameraBtn.Style = page == "Camera" ? active : normal;
+        NavClipboardBtn.Style = page == "Clipboard" ? active : normal;
         NavSettingsBtn.Style = page == "Settings" ? active : normal;
     }
 
@@ -776,10 +849,110 @@ public partial class MainWindow : Window
     private void OnNavBrowsePhoneClick(object sender, RoutedEventArgs e)
     {
         ShowPage("BrowsePhone");
-        _ = _sessionManager.SendCommandToActiveSessionAsync("phone.storage.query", new { });
         UpdatePhoneAccessUi();
         if (_phoneStorageGranted && !string.IsNullOrWhiteSpace(_phoneStorageIp) && _phoneStoragePort > 0)
+        {
             _ = LoadPhoneDirectoryAsync(_phoneRoot, _phonePath);
+        }
+        else
+        {
+            PhoneBrowseStatusText.Text = $"Requesting /{_phoneRoot} from phone...";
+            _ = _sessionManager.SendCommandToActiveSessionAsync("phone.storage.query", new { });
+        }
+    }
+
+    private void OnNavClipboardClick(object sender, RoutedEventArgs e)
+    {
+        ShowPage("Clipboard");
+        RefreshClipboardHistoryUi();
+    }
+
+    private void RecordClipHistory(List<DeskClipItem> target, string text, string source)
+    {
+        var clean = text.Trim();
+        if (clean.Length == 0) return;
+        target.RemoveAll(i => string.Equals(i.Text, clean, StringComparison.Ordinal));
+        target.Insert(0, new DeskClipItem(clean, $"{source} • {DateTime.Now:HH:mm:ss}"));
+        if (target.Count > 50) target.RemoveAt(target.Count - 1);
+        RefreshClipboardHistoryUi();
+    }
+
+    private void RefreshClipboardHistoryUi()
+    {
+        if (ClipboardHistoryList is null) return;
+        var items = _activeClipTab == "Desk" ? _deskClipHistory : _phoneClipHistory;
+        ClipboardHistoryList.ItemsSource = null;
+        ClipboardHistoryList.ItemsSource = items;
+        if (ClipboardEmptyState is not null)
+        {
+            ClipboardEmptyState.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            ClipboardEmptyTitle.Text = _activeClipTab == "Desk" ? "No desk clips yet" : "No phone clips yet";
+            ClipboardEmptySub.Text = _activeClipTab == "Desk"
+                ? "Click Send Desk Clip to Phone or type text above."
+                : "Send a clip from your phone to view it here.";
+        }
+        var accent = (Style)FindResource("AccentButton");
+        var ghost = (Style)FindResource("GhostButton");
+        ClipTabDeskBtn.Style = _activeClipTab == "Desk" ? accent : ghost;
+        ClipTabPhoneBtn.Style = _activeClipTab == "Phone" ? accent : ghost;
+        ClipTabDeskBtn.ClearValue(System.Windows.Controls.Control.ForegroundProperty);
+        ClipTabPhoneBtn.ClearValue(System.Windows.Controls.Control.ForegroundProperty);
+    }
+
+    private void OnClipTabDeskClick(object sender, RoutedEventArgs e) { _activeClipTab = "Desk"; RefreshClipboardHistoryUi(); }
+    private void OnClipTabPhoneClick(object sender, RoutedEventArgs e) { _activeClipTab = "Phone"; RefreshClipboardHistoryUi(); }
+
+    private void OnDeskClipboardClearClick(object sender, RoutedEventArgs e)
+    {
+        if (_activeClipTab == "Desk") _deskClipHistory.Clear();
+        else _phoneClipHistory.Clear();
+        RefreshClipboardHistoryUi();
+    }
+
+    private async void OnSendDeskClipboardToPhoneClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (!System.Windows.Clipboard.ContainsText()) return;
+            string txt = System.Windows.Clipboard.GetText();
+            if (string.IsNullOrWhiteSpace(txt)) return;
+            RecordClipHistory(_deskClipHistory, txt, "From Desk");
+            await _sessionManager.SendCommandToActiveSessionAsync("clipboard.text", new { text = txt });
+        }
+        catch { }
+    }
+
+    private void OnDeskManualClipTextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
+    {
+        if (DeskManualClipPlaceholder is not null)
+            DeskManualClipPlaceholder.Visibility = string.IsNullOrEmpty(DeskManualClipBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async void OnSendManualClipClick(object sender, RoutedEventArgs e)
+    {
+        string txt = DeskManualClipBox.Text?.Trim() ?? "";
+        if (txt.Length == 0) return;
+        DeskManualClipBox.Text = "";
+        RecordClipHistory(_deskClipHistory, txt, "Manual Send");
+        await _sessionManager.SendCommandToActiveSessionAsync("clipboard.text", new { text = txt });
+    }
+
+    private void OnCopyClipItemClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button { Tag: string txt })
+        {
+            _lastClipboardHash = HashString("T:" + txt);
+            WindowsClipboardHelper.SetTextOnSta(txt);
+        }
+    }
+
+    private async void OnSendClipItemClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button { Tag: string txt })
+        {
+            RecordClipHistory(_deskClipHistory, txt, "Resent");
+            await _sessionManager.SendCommandToActiveSessionAsync("clipboard.text", new { text = txt });
+        }
     }
 
     private void OnNavCameraClick(object sender, RoutedEventArgs e) => ShowPage("Camera");
@@ -902,17 +1075,19 @@ public partial class MainWindow : Window
         if (VirtualCamBridge.IsInstalled)
         {
             VcamStatusText.Text = "Virtual Camera: Active (Registered system-wide)";
+            EnableVcamBtn.Visibility = Visibility.Visible;
             EnableVcamBtn.Content = "Re-register Virtual Camera";
         }
         else if (VirtualCamBridge.IsNativeDllBundled)
         {
             VcamStatusText.Text = "Virtual Camera: Ready to register (Admin required)";
+            EnableVcamBtn.Visibility = Visibility.Visible;
             EnableVcamBtn.Content = "Enable Virtual Camera (Admin)";
         }
         else
         {
-            VcamStatusText.Text = "Virtual Camera: Not Registered (native DLL requires VS C++ Build Tools)";
-            EnableVcamBtn.Content = "Enable Virtual Camera (Admin)";
+            VcamStatusText.Text = "Live Preview Ready — System virtual camera driver not bundled in this build (use Pop Out window to share in calls).";
+            EnableVcamBtn.Visibility = Visibility.Collapsed;
         }
     }
 
@@ -933,6 +1108,172 @@ public partial class MainWindow : Window
         VcamStatusText.Text = msg;
     }
 
+    private void UpdateVigemStatusUi()
+    {
+        if (_gamepadBackend.IsDriverInstalled)
+        {
+            VigemStatusText.Text = "ViGEmBus: Installed — Analog Xbox 360 ready";
+            InstallVigemBtn.Content = "Reinstall ViGEmBus 1.22.0";
+        }
+        else
+        {
+            VigemStatusText.Text = "ViGEmBus: Not installed (WASD mode still works)";
+            InstallVigemBtn.Content = "Install ViGEmBus 1.22.0";
+        }
+    }
+
+    private void OnRefreshVigemClick(object sender, RoutedEventArgs e)
+    {
+        _gamepadBackend.RefreshDriverStatus();
+        UpdateVigemStatusUi();
+    }
+
+    private void OnInstallVigemClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(ViGEmGamepadBackend.ViGEmBusDownloadUrl) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            VigemStatusText.Text = $"Could not open link: {ex.Message}";
+        }
+    }
+
+    private void InitializeUpdateManager()
+    {
+        var version = typeof(MainWindow).Assembly.GetName().Version;
+        string displayVersion = version is not null ? $"{version.Major}.{version.Minor}.{version.Build}" : "1.0.0";
+        AppVersionText.Text = $"Current version: {displayVersion}";
+
+        try
+        {
+            var source = new GithubSource("https://github.com/surajit-codes/movoDesk", accessToken: null, prerelease: false);
+            _updateManager = new UpdateManager(source);
+            if (!_updateManager.IsInstalled)
+            {
+                UpdateStatusText.Text = "Portable run — download Setup.exe from GitHub Releases for auto-updates.";
+            }
+        }
+        catch
+        {
+            _updateManager = null;
+            UpdateStatusText.Text = "Portable run — auto-updater inactive.";
+        }
+    }
+
+    private async void OnCheckUpdatesClick(object sender, RoutedEventArgs e)
+    {
+        if (_updateManager is null)
+        {
+            InitializeUpdateManager();
+        }
+
+        if (_updateManager is null || !_updateManager.IsInstalled)
+        {
+            CheckUpdatesBtn.IsEnabled = false;
+            UpdateStatusText.Text = "Checking GitHub Releases...";
+            try
+            {
+                using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
+                http.DefaultRequestHeaders.UserAgent.ParseAdd("MovoDesk-Desktop/1.0");
+                http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+                var resp = await http.GetAsync("https://api.github.com/repos/surajit-codes/movoDesk/releases/latest");
+                if (resp.StatusCode == System.Net.HttpStatusCode.NotFound)
+                {
+                    UpdateStatusText.Text = "No published release found yet.";
+                    return;
+                }
+                if (!resp.IsSuccessStatusCode)
+                {
+                    UpdateStatusText.Text = $"Could not check updates (HTTP {(int)resp.StatusCode}).";
+                    return;
+                }
+                using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+                string tag = doc.RootElement.TryGetProperty("tag_name", out var tEl)
+                    ? (tEl.GetString() ?? "").TrimStart('v', 'V').Trim()
+                    : "";
+                var cur = typeof(MainWindow).Assembly.GetName().Version;
+                string curStr = cur is not null ? $"{cur.Major}.{cur.Minor}.{cur.Build}" : "1.0.0";
+                if (!string.IsNullOrEmpty(tag) &&
+                    Version.TryParse(tag, out var latestVer) &&
+                    Version.TryParse(curStr, out var currentVer) &&
+                    latestVer > currentVer)
+                {
+                    UpdateStatusText.Text = $"Update available: v{tag} (you have v{curStr}).";
+                }
+                else
+                {
+                    UpdateStatusText.Text = $"You are on the latest version (v{curStr}).";
+                }
+            }
+            catch
+            {
+                UpdateStatusText.Text = "Offline or unable to reach GitHub Releases.";
+            }
+            finally
+            {
+                CheckUpdatesBtn.IsEnabled = true;
+            }
+            return;
+        }
+
+        CheckUpdatesBtn.IsEnabled = false;
+        DownloadUpdateBtn.Visibility = Visibility.Collapsed;
+        _pendingUpdate = null;
+        UpdateStatusText.Text = "Checking GitHub Releases...";
+        try
+        {
+            var info = await _updateManager.CheckForUpdatesAsync();
+            if (info is null)
+            {
+                UpdateStatusText.Text = "You are running the latest version.";
+            }
+            else
+            {
+                _pendingUpdate = info;
+                UpdateStatusText.Text = $"Update available: v{info.TargetFullRelease.Version}";
+                DownloadUpdateBtn.Visibility = Visibility.Visible;
+            }
+        }
+        catch (HttpRequestException)
+        {
+            UpdateStatusText.Text = "Offline, rate-limited, or no published Velopack release yet.";
+        }
+        catch (Exception ex)
+        {
+            UpdateStatusText.Text = $"Update check failed: {ex.Message}";
+        }
+        finally
+        {
+            CheckUpdatesBtn.IsEnabled = true;
+        }
+    }
+
+    private async void OnDownloadUpdateClick(object sender, RoutedEventArgs e)
+    {
+        if (_updateManager is null || _pendingUpdate is null) return;
+        DownloadUpdateBtn.IsEnabled = false;
+        CheckUpdatesBtn.IsEnabled = false;
+        UpdateStatusText.Text = "Downloading update...";
+        try
+        {
+            await _updateManager.DownloadUpdatesAsync(_pendingUpdate, progress =>
+            {
+                Dispatcher.Invoke(() => UpdateStatusText.Text = $"Downloading update... {progress}%");
+            });
+            UpdateStatusText.Text = "Restarting to apply update...";
+            _isExplicitExit = true;
+            _updateManager.ApplyUpdatesAndRestart(_pendingUpdate);
+        }
+        catch (Exception ex)
+        {
+            UpdateStatusText.Text = $"Download failed: {ex.Message}";
+            DownloadUpdateBtn.IsEnabled = true;
+            CheckUpdatesBtn.IsEnabled = true;
+        }
+    }
+
     private async Task DisconnectPhoneAsync()
     {
         try
@@ -942,6 +1283,7 @@ public partial class MainWindow : Window
             CameraStartStopBtn.Content = "Start Camera";
             CameraPlaceholderText.Visibility = Visibility.Visible;
             SessionStatusText.Text = "Idle — No device";
+            DisconnectReminderText.Visibility = Visibility.Collapsed;
             _tray.UpdateTooltip("MovoDesk: Disconnected");
         }
         catch { }
@@ -1090,11 +1432,28 @@ public partial class MainWindow : Window
     private async Task LoadPhoneDirectoryAsync(string root, string path)
     {
         if (string.IsNullOrWhiteSpace(_phoneStorageIp) || _phoneStoragePort <= 0) return;
+        int mySeq = System.Threading.Interlocked.Increment(ref _phoneLoadSeq);
+        // Immediately clear previous folder's items so switching tabs never shows stale files
+        _phoneItems = [];
+        ApplyPhoneFilter();
         PhoneBreadcrumbText.Text = string.IsNullOrEmpty(path) ? $"/{root}" : $"/{root}/{path}";
+        PhoneBrowseStatusText.Text = $"Loading /{root}{(string.IsNullOrEmpty(path) ? "" : "/" + path)}...";
         try
         {
             string url = $"http://{_phoneStorageIp}:{_phoneStoragePort}/api/phone/list?root={Uri.EscapeDataString(root)}&path={Uri.EscapeDataString(path)}&token={Uri.EscapeDataString(_phoneStorageToken)}";
-            string json = await _phoneHttp.GetStringAsync(url);
+            string json;
+            try
+            {
+                json = await _phoneHttp.GetStringAsync(url);
+            }
+            catch
+            {
+                // Transient retry once (e.g., if Android PhoneStorageServer just spun up)
+                await Task.Delay(250);
+                if (mySeq != _phoneLoadSeq) return;
+                json = await _phoneHttp.GetStringAsync(url);
+            }
+            if (mySeq != _phoneLoadSeq) return;
             using var doc = JsonDocument.Parse(json);
             var list = new List<PhoneFileViewModel>();
             if (doc.RootElement.TryGetProperty("entries", out var entries) && entries.ValueKind == JsonValueKind.Array)
@@ -1268,19 +1627,25 @@ public partial class MainWindow : Window
         {
             var active = (Style)FindResource("AccentButton");
             var ghost = (Style)FindResource("GhostButton");
-            bool isLight = theme == "CleanLight";
-            ThemeOledBtn.Style = isLight ? ghost : active;
-            ThemeOledBtn.Background = isLight ? System.Windows.Media.Brushes.Transparent : (System.Windows.Media.Brush)FindResource("AccentBrush");
-            ThemeOledBtn.BorderThickness = new Thickness(0);
-            ThemeLightBtn.Style = isLight ? active : ghost;
-            ThemeLightBtn.Background = isLight ? (System.Windows.Media.Brush)FindResource("AccentBrush") : System.Windows.Media.Brushes.Transparent;
-            ThemeLightBtn.BorderThickness = new Thickness(0);
-            ApplyTheme(isLight ? "CleanLight" : "SlateOled");
+            var accentBrush = (System.Windows.Media.Brush)FindResource("AccentBrush");
+            void SetPill(System.Windows.Controls.Button btn, bool on)
+            {
+                btn.Style = on ? active : ghost;
+                btn.Background = on ? accentBrush : System.Windows.Media.Brushes.Transparent;
+                btn.BorderThickness = new Thickness(0);
+            }
+            ApplyTheme(theme);
+            accentBrush = (System.Windows.Media.Brush)FindResource("AccentBrush");
+            SetPill(ThemeVoltDarkBtn, theme == "VoltDark");
+            SetPill(ThemeOledBtn, theme == "SlateOled");
+            SetPill(ThemeCoralBtn, theme == "CoralSlate");
+            SetPill(ThemePaperVoltBtn, theme == "PaperVolt");
+            SetPill(ThemeLightBtn, theme == "CleanLight");
             try
             {
                 string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MovoDesk");
                 Directory.CreateDirectory(dir);
-                File.WriteAllText(Path.Combine(dir, "theme.txt"), isLight ? "CleanLight" : "SlateOled");
+                File.WriteAllText(Path.Combine(dir, "theme.txt"), theme);
             }
             catch { }
         }
@@ -1297,13 +1662,64 @@ public partial class MainWindow : Window
 
     private void ApplyTheme(string theme)
     {
-        bool isLight = theme == "CleanLight";
+        bool isLight = theme is "CleanLight" or "PaperVolt";
         SetTitleBarDarkMode(!isLight);
         var res = System.Windows.Application.Current.Resources;
         var conv = new BrushConverter();
         SolidColorBrush B(string hex) => (SolidColorBrush)conv.ConvertFromString(hex)!;
 
-        if (isLight)
+        if (theme == "VoltDark")
+        {
+            res["BgBrush"] = B("#050505");
+            res["SidebarBrush"] = B("#0A0A0B");
+            res["SurfaceBrush"] = B("#111113");
+            res["SurfaceAltBrush"] = B("#19191D");
+            res["BorderHairline"] = B("#1AFFFFFF");
+            res["TextPrimaryBrush"] = B("#FFFFFF");
+            res["TextMutedBrush"] = B("#A1A1AA");
+            res["AccentBrush"] = B("#BFFF00");
+            res["AccentSoftBrush"] = B("#22BFFF00");
+            res["AccentTextBrush"] = B("#050505");
+            res["HoverBrush"] = B("#232329");
+            res["DangerSoftBrush"] = B("#2A1418");
+            res["TableHeaderBrush"] = B("#141418");
+            res["RowAltBrush"] = B("#0AFFFFFF");
+        }
+        else if (theme == "PaperVolt")
+        {
+            res["BgBrush"] = B("#F6F7F4");
+            res["SidebarBrush"] = B("#FFFFFF");
+            res["SurfaceBrush"] = B("#FFFFFF");
+            res["SurfaceAltBrush"] = B("#EAECE6");
+            res["BorderHairline"] = B("#1F0A0A0B");
+            res["TextPrimaryBrush"] = B("#0A0A0B");
+            res["TextMutedBrush"] = B("#52525B");
+            res["AccentBrush"] = B("#4D7C0F");
+            res["AccentSoftBrush"] = B("#1F65A30D");
+            res["AccentTextBrush"] = B("#FFFFFF");
+            res["HoverBrush"] = B("#DFE2DA");
+            res["DangerSoftBrush"] = B("#FEE2E2");
+            res["TableHeaderBrush"] = B("#F0F2EC");
+            res["RowAltBrush"] = B("#080A0A0B");
+        }
+        else if (theme == "CoralSlate")
+        {
+            res["BgBrush"] = B("#23262E");
+            res["SidebarBrush"] = B("#1B1E25");
+            res["SurfaceBrush"] = B("#2E323C");
+            res["SurfaceAltBrush"] = B("#383D49");
+            res["BorderHairline"] = B("#38AED9E0");
+            res["TextPrimaryBrush"] = B("#FAF3DD");
+            res["TextMutedBrush"] = B("#AED9E0");
+            res["AccentBrush"] = B("#FFA69E");
+            res["AccentSoftBrush"] = B("#28FFA69E");
+            res["AccentTextBrush"] = B("#23262E");
+            res["HoverBrush"] = B("#434958");
+            res["DangerSoftBrush"] = B("#3A2328");
+            res["TableHeaderBrush"] = B("#262A33");
+            res["RowAltBrush"] = B("#0CFFFFFF");
+        }
+        else if (isLight)
         {
             res["BgBrush"] = B("#F1F5F9");
             res["SidebarBrush"] = B("#FFFFFF");
@@ -1337,6 +1753,15 @@ public partial class MainWindow : Window
             res["TableHeaderBrush"] = B("#14171F");
             res["RowAltBrush"] = B("#0BFFFFFF");
         }
+    }
+
+    private void OnVisitWebsiteClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo("https://movodesk.pages.dev") { UseShellExecute = true });
+        }
+        catch { }
     }
 
     private void OnRefreshFilesHubClick(object sender, RoutedEventArgs e) => RefreshFilesHub();
@@ -1544,10 +1969,47 @@ public partial class MainWindow : Window
         }
     }
 
+    private sealed record PairedDeviceDisplay(string DeviceId, string DeviceName, string BrandLabel, Uri ImageUri);
+
+    private static (string BrandLabel, string FileName) ResolvePhoneAsset(string? deviceName)
+    {
+        var n = (deviceName ?? "").ToLowerInvariant();
+        if (n.Contains("vivo") || n.Contains("iqoo") || n.StartsWith("v2") || n.StartsWith("i2"))
+            return ("vivo", "vivo.png");
+        if (n.Contains("samsung") || n.Contains("galaxy") || n.Contains("sm-"))
+            return ("Samsung", "samsung.png");
+        if (n.Contains("oppo") || n.Contains("cph"))
+            return ("OPPO", "oppo.png");
+        if (n.Contains("realme") || n.Contains("rmx"))
+            return ("realme", "realme.png");
+        if (n.Contains("poco"))
+            return ("POCO", "poco.png");
+        if (n.Contains("redmi") || n.Contains("xiaomi") || n.Contains("mi "))
+            return ("Redmi", "redmi.png");
+        if (n.Contains("oneplus"))
+            return ("OnePlus", "oneplus.png");
+        if (n.Contains("pixel"))
+            return ("Pixel", "pixel.png");
+        if (n.Contains("nothing"))
+            return ("Nothing", "nothing.png");
+        return ("Android", "generic.png");
+    }
+
     private void RefreshDeviceList()
     {
         DevicesListBox.ItemsSource = null;
-        DevicesListBox.ItemsSource = _deviceStore.ListDevices();
+        var items = _deviceStore.ListDevices()
+            .Select(d =>
+            {
+                var (brand, file) = ResolvePhoneAsset(d.DeviceName);
+                return new PairedDeviceDisplay(
+                    d.DeviceId,
+                    d.DeviceName,
+                    brand,
+                    new Uri($"pack://application:,,,/Assets/Phones/{file}", UriKind.Absolute));
+            })
+            .ToList();
+        DevicesListBox.ItemsSource = items;
     }
 
     private void OnWindowClosing(object? sender, CancelEventArgs e)
@@ -1620,6 +2082,7 @@ public partial class MainWindow : Window
         _cameraWindow?.Close();
         _audioPlayer.Dispose();
         _vcamBridge.Dispose();
+        _gamepadBackend.Dispose();
         _phoneHttp.Dispose();
         _recordingIndicator?.Close();
         _bleServer.Dispose();

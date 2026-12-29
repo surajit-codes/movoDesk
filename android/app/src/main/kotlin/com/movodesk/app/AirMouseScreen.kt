@@ -111,7 +111,7 @@ fun AirMouseScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MovoBg)
+            .background(MaterialTheme.colorScheme.background)
     ) {
         Row(modifier = Modifier.fillMaxSize()) {
             // Full-screen tap / 2-finger right-click / hold-drag canvas
@@ -162,26 +162,33 @@ fun AirMouseScreen(
                     },
                 contentAlignment = Alignment.Center
             ) {
-                // Glowing active ring + status label (tap directly to toggle ON when off)
+                // Glowing active ring + status label (tap-and-hold to toggle ON or OFF)
                 Box(
                     modifier = Modifier
                         .size(216.dp)
                         .clip(CircleShape)
                         .background(
-                            if (isLive) MovoGlassPrimary.copy(alpha = 0.14f)
-                            else MovoSurface
+                            if (isLive) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                            else MaterialTheme.colorScheme.surface
                         )
                         .border(
                             width = if (isLive) 3.dp else 1.5.dp,
-                            color = if (isLive) MovoGlassActive else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+                            color = if (isLive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
                             shape = CircleShape
                         )
-                        .clickable {
-                            if (sensorAvailable) {
-                                haptics.performHapticFeedback(
-                                    if (!airMouseEnabled) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove
-                                )
-                                onToggleAirMouse()
+                        .pointerInput(airMouseEnabled, sensorAvailable) {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false)
+                                val releasedEarly = withTimeoutOrNull(450L) {
+                                    while (true) {
+                                        val ev = awaitPointerEvent()
+                                        if (ev.changes.none { it.pressed }) return@withTimeoutOrNull true
+                                    }
+                                }
+                                if (releasedEarly == null && sensorAvailable) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onToggleAirMouse()
+                                }
                             }
                         },
                     contentAlignment = Alignment.Center
@@ -200,13 +207,13 @@ fun AirMouseScreen(
                             },
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (isLive) MovoGlassCrisp else MovoMuted
+                            color = if (isLive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
                             text = when {
                                 !sensorAvailable -> "No gyroscope detected"
-                                isLive -> "Tap = Click • 2-finger = R-Click\nHold = Drag"
-                                else -> "Tap here to turn ON"
+                                isLive -> "Hold ring to turn OFF\nTap outside = Click"
+                                else -> "Tap & hold here to turn ON"
                             },
                             fontSize = 11.sp,
                             lineHeight = 14.sp,
@@ -251,79 +258,6 @@ fun AirMouseScreen(
                     Text("▲", fontSize = 12.sp, color = MovoSecondary)
                     Text("S\nC\nR\nO\nL\nL", fontSize = 9.sp, lineHeight = 11.sp, fontWeight = FontWeight.Bold, color = MovoMuted)
                     Text("▼", fontSize = 12.sp, color = MovoSecondary)
-                }
-            }
-        }
-
-        // Prominent top ON / OFF toggle pill (includes Recenter & Calibrate inline in landscape)
-        Surface(
-            color = MovoSurface,
-            shape = RoundedCornerShape(24.dp),
-            tonalElevation = 3.dp,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .padding(start = 12.dp, end = 54.dp, top = if (isLandscape) 6.dp else 12.dp)
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = if (isLandscape) 6.dp else 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = when {
-                            !sensorAvailable -> "No gyroscope available"
-                            isLive && isConnected -> if (isLandscape) "Air Mouse Active" else "Active • $sensorName"
-                            isLive -> "Armed • connect PC or TV"
-                            else -> "Air Mouse Off"
-                        },
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (isLive) MovoGlassCrisp else MovoText
-                    )
-                    if (!isLandscape) {
-                        Text(
-                            text = "Moves cursor across tabs (pauses on Trackpad)",
-                            fontSize = 10.sp,
-                            color = MovoMuted
-                        )
-                    }
-                }
-                if (isLandscape) {
-                    OutlinedButton(
-                        shape = RoundedCornerShape(16.dp),
-                        onClick = {
-                            onRecenter()
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        }
-                    ) { Text("Recenter", fontSize = 11.sp) }
-                    OutlinedButton(
-                        shape = RoundedCornerShape(16.dp),
-                        onClick = {
-                            onCalibrateBias()
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        }
-                    ) { Text("Calibrate", fontSize = 11.sp) }
-                }
-                if (sensorAvailable) {
-                    Button(
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onToggleAirMouse()
-                        },
-                        shape = RoundedCornerShape(20.dp),
-                        colors = if (airMouseEnabled)
-                            ButtonDefaults.buttonColors(containerColor = MovoGlassPrimary, contentColor = MovoGlassBase)
-                        else
-                            ButtonDefaults.buttonColors(containerColor = MovoSurfaceVariant, contentColor = MovoText)
-                    ) {
-                        Text(
-                            if (airMouseEnabled) "ON" else "OFF",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
                 }
             }
         }

@@ -92,8 +92,49 @@ fun GamepadScreen(
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     var preset by remember { mutableStateOf("FPS") } // FPS | Console
+    var xInputMode by remember { mutableStateOf(false) } // false = Keyboard+Mouse (WASD), true = Xbox 360 (Analog XInput)
     var mapping by remember { mutableStateOf(GamepadMapping()) }
     var showMappingSheet by remember { mutableStateOf(false) }
+
+    // Analog XInput state (XInput standard bit positions)
+    var xiButtons by remember { mutableStateOf(0) }
+    var xiLx by remember { mutableStateOf(0.toShort()) }
+    var xiLy by remember { mutableStateOf(0.toShort()) }
+    var xiRx by remember { mutableStateOf(0.toShort()) }
+    var xiRy by remember { mutableStateOf(0.toShort()) }
+    var xiLt by remember { mutableStateOf(0.toUByte()) }
+    var xiRt by remember { mutableStateOf(0.toUByte()) }
+
+    fun pushXInputState() {
+        if (!xInputMode || btHidConnected) return
+        sessionClient.sendGamepadState(
+            buttons = xiButtons.toUShort(),
+            leftStickX = xiLx,
+            leftStickY = xiLy,
+            rightStickX = xiRx,
+            rightStickY = xiRy,
+            leftTrigger = xiLt,
+            rightTrigger = xiRt
+        )
+    }
+
+    fun applyRadialDeadzone(nx: Float, ny: Float, deadZone: Float): Pair<Short, Short> {
+        val mag = hypot(nx.toDouble(), ny.toDouble()).toFloat()
+        if (mag < deadZone || mag <= 0.0001f) return 0.toShort() to 0.toShort()
+        val scaled = ((mag - deadZone) / (1f - deadZone)).coerceIn(0f, 1f)
+        val sx = (nx / mag) * scaled
+        val sy = (-ny / mag) * scaled // Invert screen Y so UP = +32767 in XInput
+        return (sx * 32767f).roundToInt().coerceIn(-32768, 32767).toShort() to
+            (sy * 32767f).roundToInt().coerceIn(-32768, 32767).toShort()
+    }
+
+    fun setXiButton(mask: Int, held: Boolean) {
+        val next = if (held) xiButtons or mask else xiButtons and mask.inv()
+        if (next != xiButtons) {
+            xiButtons = next
+            pushXInputState()
+        }
+    }
 
     // Track currently held keys and mouse buttons across independent multi-touch pointers.
     val heldKeys = remember { mutableSetOf<String>() }
@@ -191,12 +232,24 @@ fun GamepadScreen(
         heldLeftMouse = false
         heldRightMouse = false
 
+        val wasXi = xInputMode && (xiButtons != 0 || xiLx != 0.toShort() || xiLy != 0.toShort() || xiRx != 0.toShort() || xiRy != 0.toShort() || xiLt != 0.toUByte() || xiRt != 0.toUByte())
+        xiButtons = 0
+        xiLx = 0
+        xiLy = 0
+        xiRx = 0
+        xiRy = 0
+        xiLt = 0u
+        xiRt = 0u
+
         if (btHidConnected) {
             btHidController?.releaseAll()
         } else {
             toRelease.forEach { sessionClient.sendKey(it, action = "up", modifiers = 0) }
             if (relL) sessionClient.sendMouseButton(MouseButtonCode.LEFT, MouseButtonAction.UP)
             if (relR) sessionClient.sendMouseButton(MouseButtonCode.RIGHT, MouseButtonAction.UP)
+            if (wasXi || xInputMode) {
+                sessionClient.sendGamepadState(0u, 0, 0, 0, 0, 0u, 0u)
+            }
         }
     }
 
@@ -247,9 +300,13 @@ fun GamepadScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    PresetPill("FPS", preset == "FPS") { releaseAllInputs(); preset = "FPS" }
-                    PresetPill("Console", preset == "Console") { releaseAllInputs(); preset = "Console" }
-                    if (preset == "FPS") {
+                    PresetPill("WASD", !xInputMode) { releaseAllInputs(); xInputMode = false }
+                    PresetPill("XInput", xInputMode) { releaseAllInputs(); xInputMode = true; preset = "Console" }
+                    if (!xInputMode) {
+                        PresetPill("FPS", preset == "FPS") { releaseAllInputs(); preset = "FPS" }
+                        PresetPill("Console", preset == "Console") { releaseAllInputs(); preset = "Console" }
+                    }
+                    if (!xInputMode && preset == "FPS") {
                         Spacer(modifier = Modifier.width(4.dp))
                         WeaponSlotPill("1") { setButtonKeyHeld("D1", true); setButtonKeyHeld("D1", false) }
                         WeaponSlotPill("2") { setButtonKeyHeld("D2", true); setButtonKeyHeld("D2", false) }
@@ -421,11 +478,23 @@ fun GamepadScreen(
                     verticalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ShoulderButton("LT", Modifier.weight(1f)) { setMouseHeld(MouseButtonCode.RIGHT, it) }
-                        ShoulderButton("LB", Modifier.weight(1f)) { setButtonKeyHeld("Q", it) }
+                        ShoulderButton("LT", Modifier.weight(1f)) { held ->
+                            if (xInputMode) { xiLt = if (held) 255u else 0u; pushXInputState() }
+                            else setMouseHeld(MouseButtonCode.RIGHT, held)
+                        }
+                        ShoulderButton("LB", Modifier.weight(1f)) { held ->
+                            if (xInputMode) setXiButton(0x0100, held)
+                            else setButtonKeyHeld("Q", held)
+                        }
                         Spacer(modifier = Modifier.weight(0.5f))
-                        ShoulderButton("RB", Modifier.weight(1f)) { setButtonKeyHeld("E", it) }
-                        ShoulderButton("RT", Modifier.weight(1f)) { setMouseHeld(MouseButtonCode.LEFT, it) }
+                        ShoulderButton("RB", Modifier.weight(1f)) { held ->
+                            if (xInputMode) setXiButton(0x0200, held)
+                            else setButtonKeyHeld("E", held)
+                        }
+                        ShoulderButton("RT", Modifier.weight(1f)) { held ->
+                            if (xInputMode) { xiRt = if (held) 255u else 0u; pushXInputState() }
+                            else setMouseHeld(MouseButtonCode.LEFT, held)
+                        }
                     }
 
                     Row(
@@ -435,45 +504,65 @@ fun GamepadScreen(
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             MultiTouchThumbStick(
-                                label = "L-STICK",
+                                label = if (xInputMode) "L-ANALOG" else "L-STICK",
                                 sizeDp = if (isLandscape) 128.dp else 112.dp,
-                                activeGlow = stickKeys.isNotEmpty(),
+                                activeGlow = stickKeys.isNotEmpty() || (xInputMode && (xiLx != 0.toShort() || xiLy != 0.toShort())),
                                 onAxis = { nx, ny ->
-                                    val axis = GamepadLogic.computeAxisState(nx, ny, mapping.deadZone)
-                                    setStickKeys(axis.toKeySet(edgeSprintEnabled = false))
+                                    if (xInputMode) {
+                                        val (lx, ly) = applyRadialDeadzone(nx, ny, mapping.deadZone)
+                                        if (lx != xiLx || ly != xiLy) {
+                                            xiLx = lx; xiLy = ly; pushXInputState()
+                                        }
+                                    } else {
+                                        val axis = GamepadLogic.computeAxisState(nx, ny, mapping.deadZone)
+                                        setStickKeys(axis.toKeySet(edgeSprintEnabled = false))
+                                    }
                                 }
                             )
                             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                DPadHoldBtn("▲") { setButtonKeyHeld("Up", it) }
+                                DPadHoldBtn("▲") { if (xInputMode) setXiButton(0x0001, it) else setButtonKeyHeld("Up", it) }
                                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    DPadHoldBtn("◀") { setButtonKeyHeld("Left", it) }
-                                    DPadHoldBtn("▼") { setButtonKeyHeld("Down", it) }
-                                    DPadHoldBtn("▶") { setButtonKeyHeld("Right", it) }
+                                    DPadHoldBtn("◀") { if (xInputMode) setXiButton(0x0004, it) else setButtonKeyHeld("Left", it) }
+                                    DPadHoldBtn("▼") { if (xInputMode) setXiButton(0x0002, it) else setButtonKeyHeld("Down", it) }
+                                    DPadHoldBtn("▶") { if (xInputMode) setXiButton(0x0008, it) else setButtonKeyHeld("Right", it) }
                                 }
                             }
                         }
 
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                TactileFaceButton("Y", Color(0xFFFACC15)) { setButtonKeyHeld("F", it) }
+                                TactileFaceButton("Y", Color(0xFFFACC15)) { if (xInputMode) setXiButton(0x8000, it) else setButtonKeyHeld("F", it) }
                                 Row(horizontalArrangement = Arrangement.spacedBy(34.dp)) {
-                                    TactileFaceButton("X", Color(0xFF38BDF8)) { setButtonKeyHeld("R", it) }
-                                    TactileFaceButton("B", Color(0xFFF87171)) { setButtonKeyHeld("C", it) }
+                                    TactileFaceButton("X", Color(0xFF38BDF8)) { if (xInputMode) setXiButton(0x4000, it) else setButtonKeyHeld("R", it) }
+                                    TactileFaceButton("B", Color(0xFFF87171)) { if (xInputMode) setXiButton(0x2000, it) else setButtonKeyHeld("C", it) }
                                 }
-                                TactileFaceButton("A", MovoPrimary) { setButtonKeyHeld("Space", it) }
+                                TactileFaceButton("A", MovoPrimary) { if (xInputMode) setXiButton(0x1000, it) else setButtonKeyHeld("Space", it) }
                             }
                             MultiTouchThumbStick(
-                                label = "R-STICK",
+                                label = if (xInputMode) "R-ANALOG" else "R-STICK",
                                 sizeDp = if (isLandscape) 108.dp else 98.dp,
-                                activeGlow = false,
-                                onAxis = { nx, ny -> sendLookDelta(nx * 14f, ny * 14f) }
+                                activeGlow = xInputMode && (xiRx != 0.toShort() || xiRy != 0.toShort()),
+                                onAxis = { nx, ny ->
+                                    if (xInputMode) {
+                                        val (rx, ry) = applyRadialDeadzone(nx, ny, mapping.deadZone)
+                                        if (rx != xiRx || ry != xiRy) {
+                                            xiRx = rx; xiRy = ry; pushXInputState()
+                                        }
+                                    } else {
+                                        sendLookDelta(nx * 14f, ny * 14f)
+                                    }
+                                }
                             )
                         }
                     }
 
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        ShoulderButton("Select / Tab", Modifier.weight(1f)) { setButtonKeyHeld("Tab", it) }
-                        ShoulderButton("Start / Esc", Modifier.weight(1f)) { setButtonKeyHeld("Escape", it) }
+                        ShoulderButton(if (xInputMode) "Back" else "Select / Tab", Modifier.weight(1f)) {
+                            if (xInputMode) setXiButton(0x0020, it) else setButtonKeyHeld("Tab", it)
+                        }
+                        ShoulderButton(if (xInputMode) "Start" else "Start / Esc", Modifier.weight(1f)) {
+                            if (xInputMode) setXiButton(0x0010, it) else setButtonKeyHeld("Escape", it)
+                        }
                     }
                 }
             }

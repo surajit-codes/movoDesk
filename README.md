@@ -10,10 +10,17 @@
   <p>Local-first Android &rarr; Windows remote, trackpad, air mouse, gamepad, file hub, mirror, and wireless webcam suite &mdash; no cloud backend or accounts.</p>
 
   <p>
+    <a href="https://movodesk.pages.dev"><img alt="Website" src="https://img.shields.io/badge/website-movodesk.pages.dev-07BEB8?style=flat-square" /></a>
+    <a href="https://github.com/surajit-codes/movoDesk/releases"><img alt="GitHub Releases" src="https://img.shields.io/badge/releases-GitHub-181717?style=flat-square" /></a>
     <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-07BEB8?style=flat-square" /></a>
     <img alt=".NET 10 LTS" src="https://img.shields.io/badge/.NET-10%20LTS-512BD4?style=flat-square" />
     <img alt="Kotlin and Jetpack Compose" src="https://img.shields.io/badge/Android-Kotlin%20%2F%20Compose-3DDC84?style=flat-square" />
     <img alt="Local Only" src="https://img.shields.io/badge/backend-Zero%20Cloud-0A181A?style=flat-square" />
+  </p>
+  <p>
+    <a href="https://movodesk.pages.dev">Website</a> &bull;
+    <a href="https://github.com/surajit-codes/movoDesk/releases">Downloads (GitHub Releases)</a> &bull;
+    <span>Android updates via <a href="https://github.com/ImranR98/Obtainium">Obtainium</a>: <code>https://github.com/surajit-codes/movoDesk</code></span>
   </p>
 </div>
 
@@ -38,17 +45,17 @@
 
 ### Windows Host (`UI v3.3 Fluent`)
 
-- **Modern Fluent Desktop Shell:** Built-in .NET 10 dark theming with `Teal Dark` / `Slate OLED` / `Clean Light` segmented theme pills, slim `220px` navigation-only sidebar, edge-to-edge workspace, DWM dark/light title bar, and custom themed popup selectors (no classic Aero2 `ComboBox` dropdowns).
+- **Modern Fluent Desktop Shell:** Built-in .NET 10 theming with `Volt Dark` (default), `Paper Volt`, `Coral Slate`, `Slate OLED`, and `Clean Light` theme pills, slim `220px` navigation-only sidebar, balanced workspace with generous scrollbar spacing, DWM dark/light title bar, brand-matched paired phone graphics, and custom themed popup selectors (no classic Aero2 `ComboBox` dropdowns).
 - **Secure Pairing & Transports:** Scannable QR pairing (offline via `QRCoder`), `wss://` WebSocket server (mDNS `_movodesk._tcp.local.` advertisement), secondary `BLE GATT` server with mandatory `ECDH P-256` + `HKDF-SHA256` + `AES-256-GCM` encryption, and DPAPI-protected identity/device storage.
 - **Input Engine & Safety:** Win32 `SendInput` injection, `InputStateTracker` guaranteed release-all cleanup on disconnect/timeout/revocation, UIPI elevation detection, clean Close (`×`) with opt-in system tray mode (default off), and explicit `Disconnect` / `Quit App` controls.
 - **Received Files & Two-Way Browsing:** Auto-categorized `Downloads\MovoDesk\` organizer (`Photos`, `Videos`, `APKs`, `Docs`, `Audio`, `Archives`, `Other`), full-width `Details` (`DataGrid` with right-click menu & top selection bar) and borderless `Gallery` views, authenticated `/api/v1/files/thumb` Shell thumbnails (`IShellItemImageFactory`), and HTTP `206` Range video streaming.
-- **Browse Phone, Mirror & Camera:** Two-way `Browse Phone` browser with one-tap Android storage permission prompt, standalone `PhoneMirrorWindow`, live `Phone Camera` view, `VirtualCamBridge` (`MFCreateVirtualCamera` shared-memory scaffolding), and `NAudio` + **VB-CABLE** wireless microphone routing with gain slider and level meter.
+- **Browse Phone, Mirror, Camera & Clipboard:** Two-way `Browse Phone` browser with one-tap Android storage permission prompt, theme-synced standalone `PhoneMirrorWindow`, 2-column studio `Phone Camera & Mic` view (`Direct Audio Output` with zero drivers + optional VB-CABLE routing, gain slider, level meter, and `VirtualCamBridge` scaffolding), and centered `Desk | Phone` Clipboard view with compact pill composer.
 
 ### Android Client
 
 - **Pairing & Discovery:** Offline CameraX + ML Kit QR scanner, mDNS LAN auto-discovery, Android Keystore `ECDSA P-256` identity, and state-gated `Connection Manager` (`Disconnect` / `Switch Device` shown only when connected; `Pair PC` / `Cancel` when offline or connecting).
-- **Trackpad, Keyboard & Air Mouse:** Full-bleed multi-touch trackpad, responsive keyboard with shortcuts/numpad, and session-scoped Air Mouse with a direct **`Floating Bubble`** toggle, overlay permission prompt/banner, draggable `L / R / Drag / Pause / Clip / ×` pill, auto-pause on close, and `START_STICKY` `ForegroundService` keep-alive.
-- **Smart TV Remote & Gamepad:** Serverless `BluetoothHidDevice` TV Remote (D-pad, Back, Home, Menu, Volume, Channel, OTT quick-launchers) and multi-touch FPS / Console Gamepad with a compact landscape navigation rail.
+- **Trackpad, Keyboard & Air Mouse:** Full-bleed multi-touch trackpad, responsive keyboard with shortcuts/numpad, and session-scoped Air Mouse with tap-and-hold toggle, overlay permission prompt/banner, theme-matched draggable `L / R / Drag / Pause / Clip / ×` pill, auto-pause on close, pulsing active-session disconnect info button, and `START_STICKY` `ForegroundService` keep-alive.
+- **Smart TV Remote & Gamepad:** Serverless `BluetoothHidDevice` TV Remote (D-pad, Back, Home, Menu, Volume, Channel, OTT quick-launchers) and multi-touch FPS / Console Gamepad (`WASD` default + optional `XInput` via `ViGEmBus`) with a compact landscape navigation rail.
 - **Files, Mirroring & Camera:** Multi-file selection (`PickMultipleVisualMedia` + `GetMultipleContents`) with sequential chunked upload queue, borderless theme-matched `Browse PC` gallery with real thumbnails and Range video streaming, full-screen PC Mirror (rotation-safe + pinch-to-zoom), `MediaProjection` Phone-to-PC mirroring, and CameraX `RGBA_8888` + 16 kHz PCM mic streaming.
 - **Clipboard History (`Phone | Desk`):** Local-only bounded 50-item history per tab with search, copy/send/delete, prominent **`Send Phone Clip to PC`** action (bypasses loop-prevention hash on manual send), automatic focus-based sync (`onWindowFocusChanged`), `ACTION_PROCESS_TEXT` ("Send to MovoDesk PC"), Quick Settings tile, and notification / floating-bubble `Sync Clip` trampoline.
 
@@ -56,8 +63,10 @@
 
 ## Platform Caveats & Hardware Notes
 
-- **Virtual Camera (`MovoDeskVirtualCam.dll`):** Windows 11 `MFCreateVirtualCamera` source registration is scaffolded in `VirtualCamBridge.cs` (`C:\ProgramData\MovoDesk\vcam\`). Compiling the native C++ DLL requires Visual Studio C++ Build Tools; **no pre-compiled DLL is bundled in this repo yet**.
-- **Wireless Microphone:** System-wide meeting mic routing in Zoom, Meet, Teams, or Discord requires installing free **[VB-CABLE](https://vb-audio.com/Cable/)** (`CABLE Input` &rarr; `CABLE Output`). MovoDesk auto-detects and selects `CABLE Input` when present.
+- **Virtual Camera (`MovoDeskVirtualCam.dll`):** Windows 11 `MFCreateVirtualCamera` source registration is scaffolded in `VirtualCamBridge.cs` (checks `vcam\MovoDeskVirtualCam.dll` and copies to `C:\ProgramData\MovoDesk\vcam\` before `regsvr32`). The GitHub Actions release workflow compiles it automatically when native C++ source (`MovoDeskVirtualCam.vcxproj`) is present; **no native C++ source or pre-compiled DLL is committed in this repo yet**.
+- **Wireless Microphone:** System-wide meeting mic routing in Zoom, Meet, Teams, or Discord requires installing free **[VB-CABLE](https://vb-audio.com/Cable/)** (`CABLE Input` &rarr; `CABLE Output`). MovoDesk auto-detects and selects `CABLE Input` when present. A built-in signed Windows kernel audio driver requires an EV code-signing certificate plus Microsoft WHQL signing.
+- **Analog Gamepad (Xbox 360 / XInput):** Keyboard + Mouse (`WASD`) mode works out of the box with zero drivers. Optional analog Xbox 360 mode uses **`Nefarius.ViGEm.Client`** (`IVirtualGamepadBackend` / `ViGEmGamepadBackend`) and requires separately installing **[ViGEmBus 1.22.0](https://github.com/nefarius/ViGEmBus/releases/tag/v1.22.0)** (archived on Nov 2, 2023; still Microsoft-signed and working on Windows 10/11, no further patches, and visible to anti-cheat software). MovoDesk never bundles or silently installs kernel drivers.
+- **Updates & Distribution:** Windows builds include **Velopack** auto-updating from GitHub Releases (`Setup.exe` packaged in CI with optional SignPath signing hook). Android APK builds include a manual **Check for Updates** button in **Settings &rarr; About** (and optional **Obtainium** tracking). No Google Play Store / `.aab` distribution is used.
 - **Android Background Limits:**
   - **Display over other apps** is required to click, drag, or scroll outside MovoDesk when using Air Mouse (Android 11–15 restricts direct deep-linking to the inner toggle on some OEM ROMs, so MovoDesk passes highlight args and shows a quick prompt).
   - **Unrestricted battery** is recommended to prevent OEM ROMs from killing the active background session.

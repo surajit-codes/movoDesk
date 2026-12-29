@@ -65,6 +65,32 @@
       "seq": 3,
       "button": 1,
       "action": 2
+    },
+    {
+      "name": "gamepad_state_neutral",
+      "opcode": "0x04",
+      "hex": "040400000000000000000000000000",
+      "seq": 4,
+      "buttons": 0,
+      "lx": 0,
+      "ly": 0,
+      "rx": 0,
+      "ry": 0,
+      "lt": 0,
+      "rt": 0
+    },
+    {
+      "name": "gamepad_state_active_analog",
+      "opcode": "0x04",
+      "hex": "042A0000110080FF7F004000C080FF",
+      "seq": 42,
+      "buttons": 4352,
+      "lx": -32768,
+      "ly": 32767,
+      "rx": 16384,
+      "ry": -16384,
+      "lt": 128,
+      "rt": 255
     }
   ],
   "malformedBinaryFrames": [
@@ -76,7 +102,8 @@
     { "name": "scroll_too_long", "hex": "020100000000000000" },
     { "name": "scroll_nonzero_flags", "hex": "0201000000000001" },
     { "name": "button_invalid_button_code", "hex": "0301000401" },
-    { "name": "button_invalid_action_code", "hex": "0301000103" }
+    { "name": "button_invalid_action_code", "hex": "0301000103" },
+    { "name": "gamepad_too_short", "hex": "0404000000000000000000000000" }
   ],
   "replayWindowCases": [
     { "name": "first_packet_zero", "seq": 0, "expected": "Accept" },

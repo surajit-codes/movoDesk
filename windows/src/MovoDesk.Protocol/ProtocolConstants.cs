@@ -13,10 +13,12 @@ public static class ProtocolConstants
     public const byte OpcodePointerDelta = 0x01;
     public const byte OpcodeScrollDelta = 0x02;
     public const byte OpcodeButtonEvent = 0x03;
+    public const byte OpcodeGamepadState = 0x04;
 
     public const int PointerDeltaFrameLength = 9;
     public const int ScrollDeltaFrameLength = 8;
     public const int ButtonEventFrameLength = 5;
+    public const int GamepadStateFrameLength = 15;
 
     public const byte PointerFlagAirMouse = 0x01;
     public const byte PointerFlagCoalesced = 0x02;

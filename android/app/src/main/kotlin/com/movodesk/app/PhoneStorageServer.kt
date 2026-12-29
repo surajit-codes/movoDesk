@@ -180,22 +180,25 @@ class PhoneStorageServer(private val context: Context) {
             return
         }
 
-        val rootCanon = rootDir.canonicalPath
-        val children = dir.listFiles()?.sortedWith(
-            compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase() }
-        ) ?: emptyList()
+        val children = (dir.listFiles() ?: emptyArray())
+            .asSequence()
+            .filter { !it.name.startsWith(".") }
+            .sortedWith(compareByDescending<File> { it.isDirectory }.thenByDescending { it.lastModified() })
+            .take(400)
+            .toList()
 
+        val cleanBase = relPath.replace('\\', '/').trim('/')
         val arr = JSONArray()
         for (f in children) {
-            if (f.name.startsWith(".")) continue
-            val rel = f.canonicalPath.removePrefix(rootCanon).trimStart(File.separatorChar).replace('\\', '/')
+            val rel = if (cleanBase.isEmpty()) f.name else "$cleanBase/${f.name}"
+            val isDir = f.isDirectory
             val cat = categorize(f)
             arr.put(
                 JSONObject()
                     .put("name", f.name)
                     .put("relativePath", rel)
-                    .put("isDirectory", f.isDirectory)
-                    .put("sizeBytes", if (f.isFile) f.length() else 0L)
+                    .put("isDirectory", isDir)
+                    .put("sizeBytes", if (isDir) 0L else f.length())
                     .put("category", cat)
                     .put("modifiedMs", f.lastModified())
             )

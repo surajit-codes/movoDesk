@@ -20,7 +20,8 @@ Only the latest code on the `main` branch currently receives security fixes.
 
 ## Known Platform Boundaries
 
-- **Virtual Camera / Microphone:** System-wide camera output (`MFCreateVirtualCamera`) requires a compiled native COM DLL registered under a system-readable path (`C:\ProgramData\MovoDesk\vcam\`). System-wide microphone routing relies on a third-party virtual audio driver (VB-CABLE).
+- **Virtual Camera / Microphone:** System-wide camera output (`MFCreateVirtualCamera`) requires a compiled native COM DLL registered under a system-readable path (`C:\ProgramData\MovoDesk\vcam\`). Direct live phone-mic audio playback works with zero drivers; system-wide microphone routing for meeting apps relies on an optional signed virtual audio driver (e.g., VB-CABLE), as user-mode apps cannot register a system-wide virtual mic without a signed kernel driver.
+- **Optional Analog Gamepad (`ViGEmBus`):** Default `WASD` + mouse mode requires no driver. Optional Xbox 360 (`XInput`) analog output uses the separately installed `ViGEmBus 1.22.0` driver (archived Nov 2, 2023; still Microsoft-signed, no further patches, and visible to anti-cheat software). MovoDesk never bundles or silently installs kernel drivers.
 - **Android Restrictions:** `Display over other apps` is required for background Air Mouse click/scroll overlays, and Android blocks silent background `primaryClip` reads (Phone &rarr; PC sync requires app focus or an explicit user tap via the overlay, notification, or Quick Settings tile).
 
 ## Reporting a Vulnerability

@@ -1,0 +1,129 @@
+name: Release Build & Package
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Setup MSVC C++ Build Tools
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Build MovoDeskVirtualCam.dll (x64 Release if native source exists)
+        shell: pwsh
+        run: |
+          $vcxproj = Get-ChildItem -Path "windows" -Filter "MovoDeskVirtualCam.vcxproj" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($null -ne $vcxproj) {
+            msbuild $vcxproj.FullName /p:Configuration=Release /p:Platform=x64 /m
+            $dll = Join-Path $vcxproj.DirectoryName "x64\Release\MovoDeskVirtualCam.dll"
+            if (Test-Path $dll) {
+              New-Item -ItemType Directory -Force -Path "artifacts\vcam" | Out-Null
+              Copy-Item $dll "artifacts\vcam\MovoDeskVirtualCam.dll" -Force
+              Write-Host "Built MovoDeskVirtualCam.dll successfully."
+            }
+          } else {
+            Write-Host "::warning::Native C++ source for MovoDeskVirtualCam.dll is missing (expected MovoDeskVirtualCam.vcxproj + C++ sources under windows/). Skipping DLL compile — no fake DLL generated."
+          }
+
+      - name: Run Windows unit tests
+        run: dotnet test windows/MovoDesk.sln -c Release --verbosity normal
+
+      - name: Publish self-contained Windows app (win-x64)
+        shell: pwsh
+        run: |
+          dotnet publish windows/src/MovoDesk.Desktop/MovoDesk.Desktop.csproj -c Release -r win-x64 --self-contained true -o artifacts/publish-win
+          if (Test-Path "artifacts\vcam\MovoDeskVirtualCam.dll") {
+            New-Item -ItemType Directory -Force -Path "artifacts\publish-win\vcam" | Out-Null
+            Copy-Item "artifacts\vcam\MovoDeskVirtualCam.dll" "artifacts\publish-win\vcam\MovoDeskVirtualCam.dll" -Force
+          }
+
+      - name: Optional Authenticode signing hook (SignPath / env vars)
+        shell: pwsh
+        env:
+          SIGNING_COMMAND: ${{ secrets.SIGNING_COMMAND }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:SIGNING_COMMAND)) {
+            Write-Host "No SIGNING_COMMAND secret configured — packaging unsigned build (ready for free SignPath Foundation signing later)."
+          } else {
+            Invoke-Expression $env:SIGNING_COMMAND
+          }
+
+      - name: Install Velopack CLI (vpk)
+        run: dotnet tool install -g vpk
+
+      - name: Pack Velopack installer (Setup.exe + delta packages)
+        shell: pwsh
+        run: |
+          $version = if ($env:GITHUB_REF_NAME -match '^v(.+)$') { $matches[1] } else { '1.0.0' }
+          vpk pack --packId MovoDesk --packVersion $version --packDir artifacts/publish-win --mainExe MovoDesk.Desktop.exe --packTitle MovoDesk --icon windows/src/MovoDesk.Desktop/Assets/movodesk.ico --outputDir artifacts/velopack
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: movodesk-windows
+          path: |
+            artifacts/velopack/*
+            artifacts/vcam/*
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Run Android tests & build APK
+        working-directory: android
+        run: ./gradlew :core:protocol:test :core:domain:test testDebugUnitTest assembleDebug --no-daemon
+
+      - name: Stage APK artifact
+        run: |
+          mkdir -p artifacts/android
+          cp android/app/build/outputs/apk/debug/app-debug.apk artifacts/android/MovoDesk.apk
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: movodesk-android
+          path: artifacts/android/MovoDesk.apk
+
+  release:
+    needs: [windows, android]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create draft GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          generate_release_notes: true
+          files: release-assets/*

@@ -33,7 +33,7 @@ val MovoSurface: Color
 val MovoSurfaceVariant: Color
     @Composable get() = MaterialTheme.colorScheme.surfaceVariant
 
-val AvailableThemes = listOf("Glass Teal", "Glass Light", "Obsidian", "Coral Slate")
+val AvailableThemes = listOf("Glass Teal", "Glass Light", "Obsidian", "Coral Slate", "Volt Dark", "Paper Volt")
 
 private val GlassTealColors = darkColorScheme(
     primary = MovoGlassPrimary,
@@ -104,16 +104,52 @@ private val CoralSlateColors = darkColorScheme(
     error = MovoDanger
 )
 
+private val VoltDarkColors = darkColorScheme(
+    primary = Color(0xFFBFFF00),
+    onPrimary = Color(0xFF050505),
+    primaryContainer = Color(0xFF233000),
+    onPrimaryContainer = Color(0xFFE9FF99),
+    secondary = Color(0xFF9EE600),
+    onSecondary = Color(0xFF050505),
+    background = Color(0xFF050505),
+    onBackground = Color(0xFFFFFFFF),
+    surface = Color(0xFF111113),
+    onSurface = Color(0xFFFFFFFF),
+    surfaceVariant = Color(0xFF1B1B1F),
+    onSurfaceVariant = Color(0xFFA1A1AA),
+    outline = Color(0x33FFFFFF),
+    error = MovoDanger
+)
+
+private val PaperVoltColors = lightColorScheme(
+    primary = Color(0xFF4D7C0F),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFE5F2C9),
+    onPrimaryContainer = Color(0xFF1A2E05),
+    secondary = Color(0xFF65A30D),
+    onSecondary = Color(0xFFFFFFFF),
+    background = Color(0xFFF6F7F4),
+    onBackground = Color(0xFF0A0A0B),
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF0A0A0B),
+    surfaceVariant = Color(0xFFE9EBE5),
+    onSurfaceVariant = Color(0xFF52525B),
+    outline = Color(0x280A0A0B),
+    error = MovoDanger
+)
+
 @Composable
 fun MovoDeskTheme(
-    themeName: String = "Glass Teal",
+    themeName: String = "Volt Dark",
     content: @Composable () -> Unit
 ) {
     val scheme = when (themeName) {
         "Glass Light" -> GlassLightColors
         "Obsidian" -> ObsidianColors
+        "Glass Teal" -> GlassTealColors
         "Coral Slate" -> CoralSlateColors
-        else -> GlassTealColors
+        "Paper Volt" -> PaperVoltColors
+        else -> VoltDarkColors
     }
     MaterialTheme(
         colorScheme = scheme,

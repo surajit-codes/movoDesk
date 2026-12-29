@@ -94,14 +94,77 @@ class FloatingClickBubble(
             y = startY
         }
 
+        // Resolve active theme palette from movodesk_ui_prefs so the bubble matches the app live
+        data class BubblePalette(
+            val pillBg: String,
+            val pillStroke: String,
+            val btnBg: String,
+            val btnStroke: String,
+            val btnText: String,
+            val mutedText: String,
+            val accentBg: String,
+            val accentStroke: String,
+            val accentText: String,
+            val clipBg: String,
+            val clipStroke: String,
+            val clipText: String,
+            val closeBg: String,
+            val closeStroke: String,
+            val closeText: String
+        )
+        val palette = when (prefs.getString("theme_name", "Volt Dark") ?: "Volt Dark") {
+            "Paper Volt" -> BubblePalette(
+                pillBg = "#F2FFFFFF", pillStroke = "#280A0A0B",
+                btnBg = "#E9EBE5", btnStroke = "#220A0A0B", btnText = "#0A0A0B", mutedText = "#52525B",
+                accentBg = "#4D7C0F", accentStroke = "#65A30D", accentText = "#FFFFFF",
+                clipBg = "#E5F2C9", clipStroke = "#664D7C0F", clipText = "#1A2E05",
+                closeBg = "#FEE2E2", closeStroke = "#66EF4444", closeText = "#991B1B"
+            )
+            "Glass Light" -> BubblePalette(
+                pillBg = "#F2FFFFFF", pillStroke = "#260F172A",
+                btnBg = "#E8EEF5", btnStroke = "#220F172A", btnText = "#0F172A", mutedText = "#475569",
+                accentBg = "#059690", accentStroke = "#07BEB8", accentText = "#FFFFFF",
+                clipBg = "#E0F2FE", clipStroke = "#660284C7", clipText = "#0369A1",
+                closeBg = "#FEE2E2", closeStroke = "#66EF4444", closeText = "#991B1B"
+            )
+            "Coral Slate" -> BubblePalette(
+                pillBg = "#EE23262E", pillStroke = "#44AED9E0",
+                btnBg = "#343946", btnStroke = "#38AED9E0", btnText = "#FAF3DD", mutedText = "#AED9E0",
+                accentBg = "#FFA69E", accentStroke = "#FFC4BF", accentText = "#23262E",
+                clipBg = "#264044", clipStroke = "#66B8F2E6", clipText = "#B8F2E6",
+                closeBg = "#4A252A", closeStroke = "#66F87171", closeText = "#FCA5A5"
+            )
+            "Glass Teal" -> BubblePalette(
+                pillBg = "#EE071314", pillStroke = "#443DCCC7",
+                btnBg = "#11282B", btnStroke = "#333DCCC7", btnText = "#E6FFFC", mutedText = "#7DBBB8",
+                accentBg = "#07BEB8", accentStroke = "#68D8D6", accentText = "#041213",
+                clipBg = "#0F2F36", clipStroke = "#5568D8D6", clipText = "#9CEAEF",
+                closeBg = "#2E1519", closeStroke = "#55EF4444", closeText = "#FCA5A5"
+            )
+            "Obsidian" -> BubblePalette(
+                pillBg = "#EE090B0E", pillStroke = "#389CEAEF",
+                btnBg = "#1C242D", btnStroke = "#33FFFFFF", btnText = "#F1F5F9", mutedText = "#94A3B8",
+                accentBg = "#38BDF8", accentStroke = "#7DD3FC", accentText = "#061522",
+                clipBg = "#142736", clipStroke = "#5538BDF8", clipText = "#7DD3FC",
+                closeBg = "#2E1519", closeStroke = "#55EF4444", closeText = "#FCA5A5"
+            )
+            else -> BubblePalette( // Volt Dark (default)
+                pillBg = "#EE050505", pillStroke = "#38FFFFFF",
+                btnBg = "#18181B", btnStroke = "#30FFFFFF", btnText = "#FFFFFF", mutedText = "#A1A1AA",
+                accentBg = "#BFFF00", accentStroke = "#D9FF66", accentText = "#050505",
+                clipBg = "#1D2605", clipStroke = "#55BFFF00", clipText = "#D9FF66",
+                closeBg = "#2E1519", closeStroke = "#55EF4444", closeText = "#FCA5A5"
+            )
+        }
+
         val pill = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(dp(8), dp(8), dp(8), dp(8))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#EA0B0D12"))
+                setColor(Color.parseColor(palette.pillBg))
                 cornerRadius = dp(24).toFloat()
-                setStroke(dp(1).coerceAtLeast(1), Color.parseColor("#38FFFFFF"))
+                setStroke(dp(1).coerceAtLeast(1), Color.parseColor(palette.pillStroke))
             }
             elevation = dp(12).toFloat()
         }
@@ -165,7 +228,7 @@ class FloatingClickBubble(
             text = "⋮⋮"
             textSize = 15f * scaleFactor.coerceIn(0.85f, 1.25f)
             gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#94A3B8"))
+            setTextColor(Color.parseColor(palette.mutedText))
             layoutParams = LinearLayout.LayoutParams(dp(26), dp(46)).apply {
                 marginEnd = dp(4)
             }
@@ -200,16 +263,16 @@ class FloatingClickBubble(
         }
 
         // Top row: Primary click controls
-        val leftBtn = makeActionButton("L", "#07BEB8", "#5EEAD4", "#041213", 54, 46) { onLeftClick() }
-        val rightBtn = makeActionButton("R", "#1A1E27", "#33FFFFFF", "#F8FAFC", 48, 46) { onRightClick() }
-        val dragBtn = makeActionButton("Hold", "#1A1E27", "#33FFFFFF", "#CBD5E1", 50, 46, endMarginDp = 0) { tv ->
+        val leftBtn = makeActionButton("L", palette.accentBg, palette.accentStroke, palette.accentText, 54, 46) { onLeftClick() }
+        val rightBtn = makeActionButton("R", palette.btnBg, palette.btnStroke, palette.btnText, 48, 46) { onRightClick() }
+        val dragBtn = makeActionButton("Hold", palette.btnBg, palette.btnStroke, palette.mutedText, 50, 46, endMarginDp = 0) { tv ->
             dragLocked = !dragLocked
             tv.background = makePillButtonBg(
-                if (dragLocked) "#F59E0B" else "#1A1E27",
-                if (dragLocked) "#FDE68A" else "#33FFFFFF",
+                if (dragLocked) palette.accentBg else palette.btnBg,
+                if (dragLocked) palette.accentStroke else palette.btnStroke,
                 14, 1
             )
-            tv.setTextColor(Color.parseColor(if (dragLocked) "#0B0D12" else "#CBD5E1"))
+            tv.setTextColor(Color.parseColor(if (dragLocked) palette.accentText else palette.mutedText))
             tv.text = if (dragLocked) "ON" else "Hold"
             onDragToggle(dragLocked)
         }
@@ -220,10 +283,10 @@ class FloatingClickBubble(
         mainRow.addView(dragBtn)
 
         // Bottom row: Utility + Direct Live Resize (− / +) + Close
-        val pauseBtn = makeActionButton("Pause", "#181C24", "#28FFFFFF", "#94A3B8", 50, 34) {
+        val pauseBtn = makeActionButton("Pause", palette.btnBg, palette.btnStroke, palette.mutedText, 50, 34) {
             onPauseAirMouse()
         }
-        val syncClipBtn = makeActionButton("Clip", "#172536", "#4438BDF8", "#7DD3FC", 42, 34) {
+        val syncClipBtn = makeActionButton("Clip", palette.clipBg, palette.clipStroke, palette.clipText, 42, 34) {
             val intent = Intent(context, ClipboardTrampolineActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             }
@@ -231,13 +294,13 @@ class FloatingClickBubble(
                 context.startActivity(intent)
             } catch (_: Exception) { }
         }
-        val shrinkBtn = makeActionButton("−", "#181C24", "#33FFFFFF", "#E2E8F0", 34, 34) {
+        val shrinkBtn = makeActionButton("−", palette.btnBg, palette.btnStroke, palette.btnText, 34, 34) {
             resizeBy(-0.14f)
         }
-        val growBtn = makeActionButton("+", "#181C24", "#33FFFFFF", "#E2E8F0", 34, 34) {
+        val growBtn = makeActionButton("+", palette.btnBg, palette.btnStroke, palette.btnText, 34, 34) {
             resizeBy(+0.14f)
         }
-        val closeBtn = makeActionButton("×", "#2E1519", "#55EF4444", "#FCA5A5", 34, 34, endMarginDp = 0) {
+        val closeBtn = makeActionButton("×", palette.closeBg, palette.closeStroke, palette.closeText, 34, 34, endMarginDp = 0) {
             if (dragLocked) {
                 dragLocked = false
                 onDragToggle(false)

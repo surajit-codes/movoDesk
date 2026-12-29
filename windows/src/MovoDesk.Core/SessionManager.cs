@@ -45,6 +45,7 @@ public sealed class SessionManager
     public event Action<byte[]>? CameraAudioReceived;
     public event Action<bool, string, bool, bool, string?>? CameraStatusReceived;
     public event Action<bool, string, int, string>? PhoneStorageStatusReceived;
+    public event Action<string, bool>? SettingsSyncReceived;
 
     public void NotifyMirrorFrame(byte[] jpegBytes) => MirrorFrameReceived?.Invoke(jpegBytes);
     public void NotifyCameraFrame(byte[] jpegBytes) => CameraFrameReceived?.Invoke(jpegBytes);
@@ -75,6 +76,7 @@ public sealed class SessionManager
     public event Action<byte[]>? ClipboardImageReceived;
     public Func<string, Task<ClipboardWriteResult>>? ClipboardTextWriter { get; set; }
     public Func<byte[], Task<ClipboardWriteResult>>? ClipboardImageWriter { get; set; }
+    public IVirtualGamepadBackend? VirtualGamepadBackend { get; set; }
 
     public SessionManager(
         IHostIdentityProvider hostIdentity,
@@ -280,6 +282,25 @@ public sealed class SessionManager
                     PhoneStorageStatusReceived?.Invoke(granted, ip, port, tok);
                 }
                 break;
+            case "settings.sync":
+                if (ctx.State == SessionState.Authenticated)
+                {
+                    string key = env.Payload.TryGetProperty("key", out var kEl) ? (kEl.GetString() ?? "") : "";
+                    bool val = env.Payload.TryGetProperty("value", out var vEl) && vEl.ValueKind == JsonValueKind.True;
+                    if (!string.IsNullOrEmpty(key))
+                    {
+                        switch (key)
+                        {
+                            case "clipboardSync": CaptureConsent.AllowClipboardSync = val; break;
+                            case "screenshot": CaptureConsent.AllowScreenshotCapture = val; break;
+                            case "recording": CaptureConsent.AllowScreenRecording = val; break;
+                            case "preview": CaptureConsent.AllowScreenPreview = val; break;
+                            case "fileBrowsing": CaptureConsent.AllowFileBrowsing = val; break;
+                        }
+                        SettingsSyncReceived?.Invoke(key, val);
+                    }
+                }
+                break;
             case "camera.status":
                 if (ctx.State == SessionState.Authenticated)
                 {
@@ -381,6 +402,9 @@ public sealed class SessionManager
             PointerDeltaFrame p => _inputTracker.MovePointerRelative(sessionId, p.Dx, p.Dy),
             ScrollDeltaFrame s => _inputTracker.Scroll(sessionId, s.ScrollX, s.ScrollY),
             ButtonEventFrame b => _inputTracker.MouseButton(sessionId, b.Button, b.Action),
+            GamepadStateFrame g => VirtualGamepadBackend is not null
+                ? VirtualGamepadBackend.SubmitState(sessionId, g)
+                : InputResult.Failed("VIGEM_UNAVAILABLE", "Analog Xbox 360 backend is not enabled on this host."),
             _ => InputResult.Failed("CAPABILITY_UNSUPPORTED", "Unsupported binary frame.")
         };
 
@@ -482,6 +506,7 @@ public sealed class SessionManager
         if (wasActive)
         {
             _inputTracker.ReleaseAll(sessionId);
+            VirtualGamepadBackend?.ReleaseSession(sessionId);
             StopPreviewInternal();
             if (_captureService is { IsRecording: true })
             {

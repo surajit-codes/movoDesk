@@ -38,8 +38,19 @@ public sealed record ButtonEventFrame(
     MouseButtonAction Action
 ) : BinaryFrame(Sequence);
 
+public sealed record GamepadStateFrame(
+    ushort Sequence,
+    ushort Buttons,
+    short LeftStickX,
+    short LeftStickY,
+    short RightStickX,
+    short RightStickY,
+    byte LeftTrigger,
+    byte RightTrigger
+) : BinaryFrame(Sequence);
+
 /// <summary>
-/// Little-endian codec for MovoDesk v1 binary fast-path frames (opcodes 0x01, 0x02, 0x03).
+/// Little-endian codec for MovoDesk v1 binary fast-path frames (opcodes 0x01..0x04).
 /// </summary>
 public static class BinaryFrameCodec
 {
@@ -48,6 +59,7 @@ public static class BinaryFrameCodec
         PointerDeltaFrame p => EncodePointerDelta(p),
         ScrollDeltaFrame s => EncodeScrollDelta(s),
         ButtonEventFrame b => EncodeButtonEvent(b),
+        GamepadStateFrame g => EncodeGamepadState(g),
         _ => throw new ArgumentOutOfRangeException(nameof(frame), $"Unsupported frame type: {frame.GetType().Name}")
     };
 
@@ -87,6 +99,21 @@ public static class BinaryFrameCodec
         return buffer;
     }
 
+    private static byte[] EncodeGamepadState(GamepadStateFrame g)
+    {
+        var buffer = new byte[ProtocolConstants.GamepadStateFrameLength];
+        buffer[0] = ProtocolConstants.OpcodeGamepadState;
+        BinaryPrimitives.WriteUInt16LittleEndian(buffer.AsSpan(1, 2), g.Sequence);
+        BinaryPrimitives.WriteUInt16LittleEndian(buffer.AsSpan(3, 2), g.Buttons);
+        BinaryPrimitives.WriteInt16LittleEndian(buffer.AsSpan(5, 2), g.LeftStickX);
+        BinaryPrimitives.WriteInt16LittleEndian(buffer.AsSpan(7, 2), g.LeftStickY);
+        BinaryPrimitives.WriteInt16LittleEndian(buffer.AsSpan(9, 2), g.RightStickX);
+        BinaryPrimitives.WriteInt16LittleEndian(buffer.AsSpan(11, 2), g.RightStickY);
+        buffer[13] = g.LeftTrigger;
+        buffer[14] = g.RightTrigger;
+        return buffer;
+    }
+
     public static BinaryFrame Decode(ReadOnlySpan<byte> data)
     {
         if (data.Length == 0)
@@ -100,6 +127,7 @@ public static class BinaryFrameCodec
             ProtocolConstants.OpcodePointerDelta => DecodePointerDelta(data),
             ProtocolConstants.OpcodeScrollDelta => DecodeScrollDelta(data),
             ProtocolConstants.OpcodeButtonEvent => DecodeButtonEvent(data),
+            ProtocolConstants.OpcodeGamepadState => DecodeGamepadState(data),
             _ => throw new FormatException($"Unknown binary opcode: 0x{opcode:X2}.")
         };
     }
@@ -170,6 +198,25 @@ public static class BinaryFrameCodec
             Sequence: BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(1, 2)),
             Button: (MouseButtonCode)buttonByte,
             Action: (MouseButtonAction)actionByte
+        );
+    }
+
+    private static GamepadStateFrame DecodeGamepadState(ReadOnlySpan<byte> data)
+    {
+        if (data.Length != ProtocolConstants.GamepadStateFrameLength)
+        {
+            throw new FormatException($"GAMEPAD_STATE frame must be exactly {ProtocolConstants.GamepadStateFrameLength} bytes, got {data.Length}.");
+        }
+
+        return new GamepadStateFrame(
+            Sequence: BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(1, 2)),
+            Buttons: BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(3, 2)),
+            LeftStickX: BinaryPrimitives.ReadInt16LittleEndian(data.Slice(5, 2)),
+            LeftStickY: BinaryPrimitives.ReadInt16LittleEndian(data.Slice(7, 2)),
+            RightStickX: BinaryPrimitives.ReadInt16LittleEndian(data.Slice(9, 2)),
+            RightStickY: BinaryPrimitives.ReadInt16LittleEndian(data.Slice(11, 2)),
+            LeftTrigger: data[13],
+            RightTrigger: data[14]
         );
     }
 }

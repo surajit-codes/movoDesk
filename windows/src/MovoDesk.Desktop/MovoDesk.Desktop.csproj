@@ -5,15 +5,18 @@
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
     <RootNamespace>MovoDesk.Desktop</RootNamespace>
+    <Version>1.0.0</Version>
     <ApplicationIcon>Assets\movodesk.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
     <Resource Include="Assets\Cursors\*.png" />
+    <Resource Include="Assets\Phones\*.png" />
     <Resource Include="Assets\movodesk.ico" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="NAudio" Version="2.2.1" />
     <PackageReference Include="QRCoder" Version="1.6.0" />
+    <PackageReference Include="Velopack" Version="1.2.161" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\MovoDesk.Protocol\MovoDesk.Protocol.csproj" />

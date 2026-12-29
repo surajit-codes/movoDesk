@@ -17,10 +17,12 @@ import android.view.Surface as AndroidSurface
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import kotlinx.coroutines.launch
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -88,6 +90,11 @@ import com.movodesk.domain.PairingUriParser
 import com.movodesk.domain.SessionState
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        // Lives across full-screen overlays (Browse PC, PC Mirror, Clipboard) and config changes
+        // so pressing Back always returns to the exact previous tab instead of resetting to Remote.
+        val persistentNavBackStack = androidx.compose.runtime.mutableStateListOf<Int>()
+    }
     private var boundService by mutableStateOf<MovoDeskService?>(null)
     private var isBound = false
     private var foregroundVolumeClickActive = false
@@ -146,7 +153,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val svc = boundService
-            var themeName by remember { mutableStateOf(prefs.getString("theme_name", "Glass Teal") ?: "Glass Teal") }
+            var themeName by remember { mutableStateOf(prefs.getString("theme_name", "Volt Dark") ?: "Volt Dark") }
 
             val notifPermLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.RequestPermission()
@@ -413,6 +420,27 @@ class MainActivity : ComponentActivity() {
                             showQrScanner = true
                         } else {
                             qrError = "Camera permission denied. Use Advanced / Fallback below."
+                        }
+                    }
+
+                    LaunchedEffect(svc.sessionClient) {
+                        svc.sessionClient.onSettingsSync = { key, value ->
+                            runOnUiThread {
+                                when (key) {
+                                    "clipboardSync" -> {
+                                        prefs.edit().putBoolean("auto_sync_clipboard", value).putBoolean("pc_perm_clip", value).apply()
+                                    }
+                                    "screenshot" -> prefs.edit().putBoolean("pc_perm_shot", value).apply()
+                                    "recording" -> prefs.edit().putBoolean("pc_perm_rec", value).apply()
+                                    "preview" -> prefs.edit().putBoolean("pc_perm_preview", value).apply()
+                                    "fileBrowsing" -> prefs.edit().putBoolean("pc_perm_files", value).apply()
+                                }
+                                android.widget.Toast.makeText(
+                                    this@MainActivity,
+                                    "PC updated $key: ${if (value) "ON" else "OFF"}",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            }
                         }
                     }
 
@@ -688,6 +716,7 @@ class MainActivity : ComponentActivity() {
                     }
 
                     if (showClipboardHistory) {
+                        BackHandler(enabled = true) { showClipboardHistory = false }
                         val wifiSnap by svc.sessionClient.snapshot.collectAsState()
                         val isClipConnected = wifiSnap.state == SessionState.AUTHENTICATED
                         ClipboardHistoryScreen(
@@ -705,6 +734,7 @@ class MainActivity : ComponentActivity() {
                     }
 
                     if (showConnectionManager) {
+                        BackHandler(enabled = true) { showConnectionManager = false }
                         val wifiSnap by svc.sessionClient.snapshot.collectAsState()
                         val isBleConnected by svc.bleClient.authenticated.collectAsState()
                         val isWifiConnected = wifiSnap.state == SessionState.AUTHENTICATED
@@ -1034,18 +1064,17 @@ private fun MovoDeskShell(
         "Game" to NavIcons.Gamepad,
         "Set" to NavIcons.Settings
     )
-    var selectedTab by remember { mutableIntStateOf(if (pairedHosts.isEmpty()) 5 else 0) }
-    val tabHistory = remember { androidx.compose.runtime.mutableStateListOf<Int>() }
+    val initialTab = if (pairedHosts.isEmpty()) 5 else 0
+    val navBackStack = remember { MainActivity.persistentNavBackStack.also { if (it.isEmpty()) it.add(initialTab) } }
+    val selectedTab = navBackStack.lastOrNull() ?: initialTab
     val navigateToTab: (Int) -> Unit = { target ->
         if (target != selectedTab) {
-            tabHistory.remove(target)
-            tabHistory.add(selectedTab)
-            if (tabHistory.size > 8) tabHistory.removeAt(0)
-            selectedTab = target
+            navBackStack.add(target)
+            if (navBackStack.size > 32) navBackStack.removeAt(0)
         }
     }
-    BackHandler(enabled = !guestSlidesOnly && tabHistory.isNotEmpty()) {
-        selectedTab = tabHistory.removeAt(tabHistory.lastIndex)
+    BackHandler(enabled = !guestSlidesOnly && navBackStack.size > 1) {
+        navBackStack.removeAt(navBackStack.lastIndex)
     }
     var airMouseEnabled by remember { mutableStateOf(externalAirMouseEnabled) }
     LaunchedEffect(externalAirMouseEnabled) {
@@ -1373,6 +1402,93 @@ private fun MovoDeskShell(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        var showDisconnectInfoDialog by remember { mutableStateOf(false) }
+                        if (isAnyConnected) {
+                            val pulseTransition = androidx.compose.animation.core.rememberInfiniteTransition(label = "disconnectPulse")
+                            val glowAlpha by pulseTransition.animateFloat(
+                                initialValue = 0.22f,
+                                targetValue = 0.85f,
+                                animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                                    animation = androidx.compose.animation.core.tween(durationMillis = 1050),
+                                    repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
+                                ),
+                                label = "glowAlpha"
+                            )
+                            val haloScale by pulseTransition.animateFloat(
+                                initialValue = 0.92f,
+                                targetValue = 1.18f,
+                                animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                                    animation = androidx.compose.animation.core.tween(durationMillis = 1050),
+                                    repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
+                                ),
+                                label = "haloScale"
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clickable { showDisconnectInfoDialog = true },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                // Subtle pulsing amber glow halo
+                                androidx.compose.foundation.Canvas(modifier = Modifier.size(34.dp)) {
+                                    drawCircle(
+                                        color = androidx.compose.ui.graphics.Color(0xFFF59E0B).copy(alpha = glowAlpha * 0.35f),
+                                        radius = (size.minDimension / 2f) * haloScale
+                                    )
+                                    drawCircle(
+                                        color = androidx.compose.ui.graphics.Color(0xFF2B1B05),
+                                        radius = size.minDimension * 0.44f
+                                    )
+                                    drawCircle(
+                                        color = androidx.compose.ui.graphics.Color(0xFFFBBF24).copy(alpha = 0.55f + glowAlpha * 0.45f),
+                                        radius = size.minDimension * 0.44f,
+                                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.6.dp.toPx())
+                                    )
+                                    // Crisp modern vector info dot + stem
+                                    val cx = size.width / 2f
+                                    val cy = size.height / 2f
+                                    drawCircle(
+                                        color = androidx.compose.ui.graphics.Color(0xFFFCD34D),
+                                        radius = 1.7.dp.toPx(),
+                                        center = androidx.compose.ui.geometry.Offset(cx, cy - 4.8.dp.toPx())
+                                    )
+                                    drawLine(
+                                        color = androidx.compose.ui.graphics.Color(0xFFFCD34D),
+                                        start = androidx.compose.ui.geometry.Offset(cx, cy - 0.8.dp.toPx()),
+                                        end = androidx.compose.ui.geometry.Offset(cx, cy + 5.8.dp.toPx()),
+                                        strokeWidth = 2.6.dp.toPx(),
+                                        cap = androidx.compose.ui.graphics.StrokeCap.Round
+                                    )
+                                }
+                            }
+                        }
+                        if (showDisconnectInfoDialog) {
+                            AlertDialog(
+                                onDismissRequest = { showDisconnectInfoDialog = false },
+                                title = { Text("Session Active", fontWeight = FontWeight.Bold) },
+                                text = {
+                                    Text("Don't forget to disconnect when you're done — otherwise your PC remains accessible.")
+                                },
+                                confirmButton = {
+                                    Button(onClick = {
+                                        showDisconnectInfoDialog = false
+                                        airMouseEnabled = false
+                                        ClipboardHistoryStore.resetSyncHash()
+                                        sessionClient.disconnect()
+                                        bleClient.disconnect()
+                                        service.btHidController.stop()
+                                        android.widget.Toast.makeText(context, "Disconnected", android.widget.Toast.LENGTH_SHORT).show()
+                                    }) {
+                                        Text("Disconnect")
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { showDisconnectInfoDialog = false }) {
+                                        Text("OK")
+                                    }
+                                }
+                            )
+                        }
                         Box(
                             modifier = Modifier
                                 .size(34.dp)
@@ -1622,7 +1738,7 @@ private fun SettingsConnectScreen(
     val discovered by mdns.hosts.collectAsState()
     var showAdvanced by remember { mutableStateOf(false) }
     var qrUriInput by remember { mutableStateOf("") }
-    var manualEndpoint by remember { mutableStateOf("192.168.1.100:47650") }
+    var manualEndpoint by remember { mutableStateOf("") }
     var localError by remember { mutableStateOf<String?>(null) }
     var pairTargetEndpoint by remember { mutableStateOf<String?>(null) }
 
@@ -1852,9 +1968,28 @@ private fun SettingsConnectScreen(
                     onCheckedChange = {
                         autoSyncClip = it
                         uiPrefs.edit().putBoolean("auto_sync_clipboard", it).apply()
+                        sessionClient.sendSettingsSync("clipboardSync", it)
                     }
                 )
             }
+            var quickPcShot by remember { mutableStateOf(uiPrefs.getBoolean("pc_perm_shot", false)) }
+            var quickPcRec by remember { mutableStateOf(uiPrefs.getBoolean("pc_perm_rec", false)) }
+            var quickPcMirror by remember { mutableStateOf(uiPrefs.getBoolean("pc_perm_preview", false)) }
+            ToggleRow("Screenshot Capture (PC)", quickPcShot, {
+                quickPcShot = it
+                uiPrefs.edit().putBoolean("pc_perm_shot", it).apply()
+                sessionClient.sendSettingsSync("screenshot", it)
+            }, ActionIcons.Media, androidx.compose.ui.graphics.Color(0xFFC084FC))
+            ToggleRow("Screen Recording (PC)", quickPcRec, {
+                quickPcRec = it
+                uiPrefs.edit().putBoolean("pc_perm_rec", it).apply()
+                sessionClient.sendSettingsSync("recording", it)
+            }, ActionIcons.PhoneMirror, androidx.compose.ui.graphics.Color(0xFFF87171))
+            ToggleRow("Live Screen Mirror (PC)", quickPcMirror, {
+                quickPcMirror = it
+                uiPrefs.edit().putBoolean("pc_perm_preview", it).apply()
+                sessionClient.sendSettingsSync("preview", it)
+            }, ActionIcons.PcMirror, androidx.compose.ui.graphics.Color(0xFFFBBF24))
             snapshot.uploadProgress?.let { frac ->
                 androidx.compose.material3.LinearProgressIndicator(
                     progress = { frac.coerceIn(0f, 1f) },
@@ -1873,10 +2008,12 @@ private fun SettingsConnectScreen(
         // Visual Themes Selector (Directly below Files, Mirror & Mic)
         SettingsCard("APPEARANCE & THEMES") {
             val themeSwatches = listOf(
+                Triple("Volt Dark", androidx.compose.ui.graphics.Color(0xFF050505), androidx.compose.ui.graphics.Color(0xFFBFFF00)),
+                Triple("Paper Volt", androidx.compose.ui.graphics.Color(0xFFF6F7F4), androidx.compose.ui.graphics.Color(0xFF4D7C0F)),
+                Triple("Coral Slate", androidx.compose.ui.graphics.Color(0xFF1D1B22), androidx.compose.ui.graphics.Color(0xFFFFA69E)),
                 Triple("Glass Teal", androidx.compose.ui.graphics.Color(0xFF071314), androidx.compose.ui.graphics.Color(0xFF07BEB8)),
                 Triple("Glass Light", androidx.compose.ui.graphics.Color(0xFFF1F5F9), androidx.compose.ui.graphics.Color(0xFF059690)),
-                Triple("Obsidian", androidx.compose.ui.graphics.Color(0xFF050507), androidx.compose.ui.graphics.Color(0xFF38BDF8)),
-                Triple("Coral Slate", androidx.compose.ui.graphics.Color(0xFF1D1B22), androidx.compose.ui.graphics.Color(0xFFFFA69E))
+                Triple("Obsidian", androidx.compose.ui.graphics.Color(0xFF050507), androidx.compose.ui.graphics.Color(0xFF38BDF8))
             )
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 themeSwatches.chunked(2).forEach { rowItems ->
@@ -1924,6 +2061,57 @@ private fun SettingsConnectScreen(
                         }
                     }
                 }
+            }
+        }
+
+        // PC Remote Access Controls (directly below Appearance & Themes)
+        val pcPermPrefs = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("movodesk_prefs", android.content.Context.MODE_PRIVATE)
+        var pcClipSync by remember { mutableStateOf(pcPermPrefs.getBoolean("pc_perm_clip", true)) }
+        var pcShot by remember { mutableStateOf(pcPermPrefs.getBoolean("pc_perm_shot", false)) }
+        var pcRec by remember { mutableStateOf(pcPermPrefs.getBoolean("pc_perm_rec", false)) }
+        var pcPreview by remember { mutableStateOf(pcPermPrefs.getBoolean("pc_perm_preview", false)) }
+        var pcFiles by remember { mutableStateOf(pcPermPrefs.getBoolean("pc_perm_files", true)) }
+        SettingsCard("PC REMOTE ACCESS CONTROLS") {
+            ToggleRow("Clipboard Sync (Text & PNG)", pcClipSync, {
+                pcClipSync = it
+                pcPermPrefs.edit().putBoolean("pc_perm_clip", it).apply()
+                sessionClient.sendSettingsSync("clipboardSync", it)
+            }, ActionIcons.Clipboard, androidx.compose.ui.graphics.Color(0xFF60A5FA))
+            ToggleRow("Screenshot Capture", pcShot, {
+                pcShot = it
+                pcPermPrefs.edit().putBoolean("pc_perm_shot", it).apply()
+                sessionClient.sendSettingsSync("screenshot", it)
+            }, ActionIcons.Media, androidx.compose.ui.graphics.Color(0xFFC084FC))
+            ToggleRow("Screen Recording", pcRec, {
+                pcRec = it
+                pcPermPrefs.edit().putBoolean("pc_perm_rec", it).apply()
+                sessionClient.sendSettingsSync("recording", it)
+            }, ActionIcons.PhoneMirror, androidx.compose.ui.graphics.Color(0xFFF87171))
+            ToggleRow("Live Screen Preview (Mirror PC)", pcPreview, {
+                pcPreview = it
+                pcPermPrefs.edit().putBoolean("pc_perm_preview", it).apply()
+                sessionClient.sendSettingsSync("preview", it)
+            }, ActionIcons.PcMirror, androidx.compose.ui.graphics.Color(0xFFFBBF24))
+            ToggleRow("PC File Browser & Streaming", pcFiles, {
+                pcFiles = it
+                pcPermPrefs.edit().putBoolean("pc_perm_files", it).apply()
+                sessionClient.sendSettingsSync("fileBrowsing", it)
+            }, ActionIcons.Folder, androidx.compose.ui.graphics.Color(0xFF2DD4BF))
+        }
+
+        if (snapshot.state == SessionState.AUTHENTICATED) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = androidx.compose.ui.graphics.Color(0x22F59E0B),
+                border = androidx.compose.foundation.BorderStroke(1.dp, androidx.compose.ui.graphics.Color(0x66F59E0B)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    "Connected — don't forget to disconnect when done, otherwise your PC remains accessible.",
+                    fontSize = 11.5.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(12.dp)
+                )
             }
         }
 
@@ -2043,12 +2231,12 @@ private fun SettingsConnectScreen(
                 FilterChip(selected = profileName == "Couch/TV", onClick = { onSelectProfile("Couch/TV", 1.8f, 1050f, 0.35f) }, label = { Text("Couch/TV", fontSize = 11.sp) })
                 FilterChip(selected = profileName == "Desktop", onClick = { onSelectProfile("Desktop", 2.6f, 1450f, 0.48f) }, label = { Text("Desktop", fontSize = 11.sp) })
             }
-            ToggleRow("Air Mouse (pauses on Trackpad)", airMouseEnabled, onToggleAirMouse)
-            ToggleRow("Clutch / Hold-to-Move", clutchModeEnabled, onToggleClutchMode)
-            ToggleRow("Guest / Slides-Only Lock", guestSlidesOnly, onToggleGuestSlidesOnly)
-            ToggleRow("Pointer acceleration", pointerAccel, onToggleAccel)
-            ToggleRow("Auto-reconnect", autoReconnect, onToggleAutoReconnect)
-            ToggleRow("Keep screen awake during control", keepAwake, onToggleKeepAwake)
+            ToggleRow("Air Mouse (pauses on Trackpad)", airMouseEnabled, onToggleAirMouse, NavIcons.AirMouse, androidx.compose.ui.graphics.Color(0xFF2DD4BF))
+            ToggleRow("Clutch / Hold-to-Move", clutchModeEnabled, onToggleClutchMode, ActionIcons.CursorSystem, androidx.compose.ui.graphics.Color(0xFF60A5FA))
+            ToggleRow("Guest / Slides-Only Lock", guestSlidesOnly, onToggleGuestSlidesOnly, ActionIcons.Shield, androidx.compose.ui.graphics.Color(0xFFC084FC))
+            ToggleRow("Pointer acceleration", pointerAccel, onToggleAccel, ActionIcons.CursorCrosshair, androidx.compose.ui.graphics.Color(0xFFFBBF24))
+            ToggleRow("Auto-reconnect", autoReconnect, onToggleAutoReconnect, ActionIcons.Reconnect, androidx.compose.ui.graphics.Color(0xFF34D399))
+            ToggleRow("Keep screen awake during control", keepAwake, onToggleKeepAwake, ActionIcons.Phone, androidx.compose.ui.graphics.Color(0xFFF472B6))
             Text("Scroll Speed: ${"%.1f".format(scrollSpeed)}x", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Slider(
                 value = scrollSpeed,
@@ -2109,10 +2297,10 @@ private fun SettingsConnectScreen(
 
         // Background Air Mouse Clicking
         SettingsCard("BACKGROUND AIR MOUSE CLICKING") {
-            ToggleRow("Volume Keys = Left / Right Click", volumeClickEnabled, onToggleVolumeClick)
+            ToggleRow("Volume Keys = Left / Right Click", volumeClickEnabled, onToggleVolumeClick, ActionIcons.Mic, androidx.compose.ui.graphics.Color(0xFF60A5FA))
             val overlayCtx = LocalContext.current
             val overlayAllowedNow = android.provider.Settings.canDrawOverlays(overlayCtx)
-            ToggleRow("Floating Glass Click Bubble (Overlay)", floatingBubbleEnabled, onToggleFloatingBubble)
+            ToggleRow("Floating Glass Click Bubble (Overlay)", floatingBubbleEnabled, onToggleFloatingBubble, ActionIcons.CursorAero, androidx.compose.ui.graphics.Color(0xFF2DD4BF))
             if (!overlayAllowedNow) {
                 Button(
                     onClick = { openOverlaySettings(overlayCtx) },
@@ -2122,7 +2310,7 @@ private fun SettingsConnectScreen(
                     Text("Turn On Overlay (OFF — tap to enable)")
                 }
             }
-            ToggleRow("Dwell-to-Click (~0.95s hold)", dwellToClickEnabled, onToggleDwellToClick)
+            ToggleRow("Dwell-to-Click (~0.95s hold)", dwellToClickEnabled, onToggleDwellToClick, ActionIcons.CursorDot, androidx.compose.ui.graphics.Color(0xFFC084FC))
             val ctx = LocalContext.current
             OutlinedButton(
                 modifier = Modifier.fillMaxWidth(),
@@ -2241,7 +2429,125 @@ private fun SettingsConnectScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(deviceName, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("Build v4.2", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                Text("v${BuildConfig.VERSION_NAME}", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+            }
+        }
+
+        // About & Updates (GitHub Releases + Obtainium)
+        val updateCtx = androidx.compose.ui.platform.LocalContext.current
+        val updateScope = androidx.compose.runtime.rememberCoroutineScope()
+        var checkingUpdate by remember { mutableStateOf(false) }
+        var updateStatus by remember { mutableStateOf<String?>(null) }
+        var updateApkUrl by remember { mutableStateOf<String?>(null) }
+        SettingsCard("ABOUT & UPDATES") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("MovoDesk for Android", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text("v${BuildConfig.VERSION_NAME}", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+            }
+            updateStatus?.let { msg ->
+                Text(msg, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    enabled = !checkingUpdate,
+                    onClick = {
+                        checkingUpdate = true
+                        updateStatus = "Checking GitHub Releases..."
+                        updateApkUrl = null
+                        updateScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            try {
+                                val url = java.net.URL("https://api.github.com/repos/surajit-codes/movoDesk/releases/latest")
+                                val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+                                    connectTimeout = 8000
+                                    readTimeout = 8000
+                                    setRequestProperty("Accept", "application/vnd.github+json")
+                                    setRequestProperty("User-Agent", "MovoDesk-Android/${BuildConfig.VERSION_NAME}")
+                                }
+                                val code = conn.responseCode
+                                if (code == 404) {
+                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                        updateStatus = "No published release found yet."
+                                        checkingUpdate = false
+                                    }
+                                    return@launch
+                                }
+                                if (code != 200) {
+                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                        updateStatus = "Update check failed (HTTP $code)."
+                                        checkingUpdate = false
+                                    }
+                                    return@launch
+                                }
+                                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                                val json = org.json.JSONObject(body)
+                                val tag = json.optString("tag_name", "").removePrefix("v").trim()
+                                val current = BuildConfig.VERSION_NAME.removePrefix("v").trim()
+                                var apkUrl: String? = null
+                                val assets = json.optJSONArray("assets")
+                                if (assets != null) {
+                                    for (i in 0 until assets.length()) {
+                                        val a = assets.getJSONObject(i)
+                                        val name = a.optString("name", "")
+                                        if (name.endsWith(".apk", ignoreCase = true)) {
+                                            apkUrl = a.optString("browser_download_url", "").takeIf { it.isNotBlank() }
+                                            break
+                                        }
+                                    }
+                                }
+                                val isNewer = tag.isNotBlank() && compareSemVer(tag, current) > 0
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                    if (isNewer) {
+                                        updateStatus = "New version available: v$tag"
+                                        updateApkUrl = apkUrl ?: "https://github.com/surajit-codes/movoDesk/releases/latest"
+                                    } else {
+                                        updateStatus = "You are on the latest version (v$current)."
+                                    }
+                                    checkingUpdate = false
+                                }
+                            } catch (_: Exception) {
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                    updateStatus = "Offline or unable to reach GitHub Releases."
+                                    checkingUpdate = false
+                                }
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text(if (checkingUpdate) "Checking..." else "Check for Updates", fontSize = 12.sp)
+                }
+                updateApkUrl?.let { dlUrl ->
+                    OutlinedButton(
+                        onClick = {
+                            try {
+                                updateCtx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(dlUrl)))
+                            } catch (_: Exception) {}
+                        },
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("Download APK", fontSize = 12.sp)
+                    }
+                }
+            }
+            Text(
+                "Tip: Track APK updates automatically with Obtainium using https://github.com/surajit-codes/movoDesk",
+                fontSize = 10.5.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            OutlinedButton(
+                onClick = {
+                    try {
+                        updateCtx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://movodesk.pages.dev")))
+                    } catch (_: Exception) {}
+                },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Text("Visit Website", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
         }
 
@@ -2310,6 +2616,18 @@ private fun SettingsCard(title: String, content: @Composable () -> Unit) {
     }
 }
 
+private fun compareSemVer(a: String, b: String): Int {
+    val pa = a.split(".").map { it.takeWhile { c -> c.isDigit() }.toIntOrNull() ?: 0 }
+    val pb = b.split(".").map { it.takeWhile { c -> c.isDigit() }.toIntOrNull() ?: 0 }
+    val max = maxOf(pa.size, pb.size)
+    for (i in 0 until max) {
+        val va = pa.getOrElse(i) { 0 }
+        val vb = pb.getOrElse(i) { 0 }
+        if (va != vb) return va.compareTo(vb)
+    }
+    return 0
+}
+
 private fun formatHostDisplayName(raw: String?): String {
     val clean = raw?.trim().orEmpty()
     if (clean.isBlank()) return "Windows PC"
@@ -2324,13 +2642,41 @@ private fun formatHostDisplayName(raw: String?): String {
 }
 
 @Composable
-private fun ToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+private fun ToggleRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    tint: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.primary
+) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, style = MaterialTheme.typography.bodySmall)
+        Row(
+            modifier = Modifier.weight(1f).padding(end = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (icon != null) {
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(tint.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    androidx.compose.material3.Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = tint,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+            }
+            Text(label, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+        }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
