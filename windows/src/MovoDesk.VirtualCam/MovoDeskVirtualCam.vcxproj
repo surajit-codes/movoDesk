@@ -32,7 +32,7 @@
     <Link>
       <SubSystem>Windows</SubSystem>
       <ModuleDefinitionFile>MovoDeskVirtualCam.def</ModuleDefinitionFile>
-      <AdditionalDependencies>mfplat.lib;mfuuid.lib;mf.lib;mfreadwrite.lib;ole32.lib;oleaut32.lib;advapi32.lib;windowscodecs.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>mfplat.lib;mfuuid.lib;mf.lib;mfreadwrite.lib;ole32.lib;oleaut32.lib;advapi32.lib;windowscodecs.lib;ksuser.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>

@@ -24,6 +24,8 @@
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mferror.h>
+#include <ks.h>
+#include <ksmedia.h>
 #include <wincodec.h>
 
 #include <algorithm>
@@ -440,6 +442,7 @@ public:
         if (_pAttributes)
         {
             _pAttributes->SetString(MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME, kFriendlyName);
+            _pAttributes->SetGUID(MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID);
         }
         InitPresentation();
     }
@@ -578,7 +581,17 @@ public:
         if (!ppAttributes) return E_POINTER;
         *ppAttributes = nullptr;
         if (dwStreamIdentifier != 0) return MF_E_INVALIDSTREAMNUMBER;
-        return MFCreateAttributes(ppAttributes, 2);
+
+        IMFAttributes* pAttrs = nullptr;
+        HRESULT hr = MFCreateAttributes(&pAttrs, 4);
+        if (FAILED(hr) || !pAttrs) return hr;
+
+        pAttrs->SetGUID(MF_DEVICESTREAM_STREAM_CATEGORY, PINNAME_VIDEO_CAPTURE);
+        pAttrs->SetUINT32(MF_DEVICESTREAM_STREAM_ID, 0);
+        pAttrs->SetUINT32(MF_DEVICESTREAM_FRAMESERVER_SHARED, 1);
+        pAttrs->SetUINT32(MF_DEVICESTREAM_ATTRIBUTE_FRAMESOURCE_TYPES, 1 /* MFFrameSourceTypes_Color */);
+        *ppAttributes = pAttrs;
+        return S_OK;
     }
 
     STDMETHODIMP SetD3DManager(IUnknown* /*pManager*/) override
@@ -603,6 +616,11 @@ private:
         if (SUCCEEDED(CreateNv12MediaType(&pType)) &&
             SUCCEEDED(MFCreateStreamDescriptor(0, 1, &pType, &pDesc)))
         {
+            pDesc->SetGUID(MF_DEVICESTREAM_STREAM_CATEGORY, PINNAME_VIDEO_CAPTURE);
+            pDesc->SetUINT32(MF_DEVICESTREAM_STREAM_ID, 0);
+            pDesc->SetUINT32(MF_DEVICESTREAM_FRAMESERVER_SHARED, 1);
+            pDesc->SetUINT32(MF_DEVICESTREAM_ATTRIBUTE_FRAMESOURCE_TYPES, 1 /* MFFrameSourceTypes_Color */);
+
             if (SUCCEEDED(pDesc->GetMediaTypeHandler(&pHandler)))
             {
                 pHandler->SetCurrentMediaType(pType);
