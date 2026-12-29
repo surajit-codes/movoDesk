@@ -97,6 +97,17 @@ object ActionIcons {
         )
     }
 
+    val Camera: ImageVector by lazy {
+        duotoneIcon(
+            "Camera",
+            fillBlock = { moveTo(2f, 8f); quadTo(2f, 6f, 4f, 6f); lineTo(13f, 6f); quadTo(15f, 6f, 15f, 8f); lineTo(15f, 16f); quadTo(15f, 18f, 13f, 18f); lineTo(4f, 18f); quadTo(2f, 18f, 2f, 16f); close() },
+            strokeBlock = {
+                moveTo(4f, 6f); lineTo(13f, 6f); quadTo(15f, 6f, 15f, 8f); lineTo(15f, 16f); quadTo(15f, 18f, 13f, 18f); lineTo(4f, 18f); quadTo(2f, 18f, 2f, 16f); lineTo(2f, 8f); quadTo(2f, 6f, 4f, 6f); close()
+                moveTo(15f, 10.5f); lineTo(21.5f, 7f); lineTo(21.5f, 17f); lineTo(15f, 13.5f)
+            }
+        )
+    }
+
     val Media: ImageVector by lazy {
         duotoneIcon(
             "Media",

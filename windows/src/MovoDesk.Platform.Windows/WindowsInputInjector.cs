@@ -70,11 +70,13 @@ public sealed class WindowsInputInjector : IInputInjector
         var inputs = new List<Win32Native.INPUT>(2);
         if (scrollY != 0)
         {
-            inputs.Add(MouseWheelInput(Win32Native.MOUSEEVENTF_WHEEL, scrollY));
+            int clampedY = Math.Clamp(scrollY, -120, 120);
+            inputs.Add(MouseWheelInput(Win32Native.MOUSEEVENTF_WHEEL, clampedY));
         }
         if (scrollX != 0)
         {
-            inputs.Add(MouseWheelInput(Win32Native.MOUSEEVENTF_HWHEEL, scrollX));
+            int clampedX = Math.Clamp(scrollX, -120, 120);
+            inputs.Add(MouseWheelInput(Win32Native.MOUSEEVENTF_HWHEEL, clampedX));
         }
         return Send([.. inputs]);
     }

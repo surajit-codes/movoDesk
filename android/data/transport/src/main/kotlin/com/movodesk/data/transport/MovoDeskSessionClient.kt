@@ -360,6 +360,78 @@ class MovoDeskSessionClient(
      * Streams a PC file directly to a local file using the pinned TLS OkHttpClient so
      * Android viewers (Gallery, Video Player, PDF, etc.) can open it via FileProvider.
      */
+    private fun receiveHostPushedFile(fileName: String, expectedSize: Long, token: String) {
+        val client = activeHttpClient ?: return
+        if (activeEndpoint.isBlank()) return
+        val url = "https://$activeEndpoint/api/v1/host/push/$token"
+        Thread {
+            try {
+                _snapshot.value = _snapshot.value.copy(
+                    fileTransferStatus = "Receiving $fileName...",
+                    uploadProgress = 0f
+                )
+                val req = Request.Builder().url(url).get().build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        _snapshot.value = _snapshot.value.copy(
+                            fileTransferStatus = "Failed receiving $fileName (HTTP ${resp.code})",
+                            uploadProgress = null
+                        )
+                        return@Thread
+                    }
+                    val body = resp.body ?: return@Thread
+                    val total = if (expectedSize > 0) expectedSize else body.contentLength().coerceAtLeast(1L)
+                    val safeName = fileName.replace(Regex("[^a-zA-Z0-9._\\- ]"), "_").ifBlank { "received_file" }
+                    val downloadsDir = java.io.File(
+                        android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS),
+                        "MovoDesk"
+                    )
+                    downloadsDir.mkdirs()
+                    var dest = java.io.File(downloadsDir, safeName)
+                    if (dest.exists()) {
+                        val dot = safeName.lastIndexOf('.')
+                        val base = if (dot > 0) safeName.substring(0, dot) else safeName
+                        val ext = if (dot > 0) safeName.substring(dot) else ""
+                        dest = java.io.File(downloadsDir, "${base}_${System.currentTimeMillis() % 10000}$ext")
+                    }
+
+                    body.byteStream().use { input ->
+                        dest.outputStream().use { output ->
+                            val buf = ByteArray(64 * 1024)
+                            var copied = 0L
+                            var lastEmit = 0L
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                output.write(buf, 0, read)
+                                copied += read
+                                val now = System.currentTimeMillis()
+                                if (now - lastEmit > 120L || copied >= total) {
+                                    lastEmit = now
+                                    val frac = (copied.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                                    val pct = (frac * 100).toInt()
+                                    _snapshot.value = _snapshot.value.copy(
+                                        fileTransferStatus = "Receiving $safeName — $pct%",
+                                        uploadProgress = frac
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    _snapshot.value = _snapshot.value.copy(
+                        fileTransferStatus = "Saved $safeName to Downloads/MovoDesk",
+                        uploadProgress = null
+                    )
+                }
+            } catch (ex: Exception) {
+                _snapshot.value = _snapshot.value.copy(
+                    fileTransferStatus = "Receive error ($fileName): ${ex.message}",
+                    uploadProgress = null
+                )
+            }
+        }.start()
+    }
+
     fun downloadPcFile(root: String, relativePath: String, destFile: java.io.File): Boolean {
         val client = activeHttpClient ?: return false
         val url = buildPcStreamUrl(root, relativePath) ?: return false
@@ -884,6 +956,12 @@ class MovoDeskSessionClient(
                 _pcFiles.value = PcFilesListing(root, path, token, list)
             }
 
+            "host.file_offer" -> {
+                val fileName = env.payload["fileName"]?.jsonPrimitive?.content ?: return
+                val sizeBytes = env.payload["sizeBytes"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
+                val token = env.payload["token"]?.jsonPrimitive?.content ?: return
+                receiveHostPushedFile(fileName, sizeBytes, token)
+            }
             "settings.sync" -> {
                 val key = env.payload["key"]?.jsonPrimitive?.content ?: return
                 val value = env.payload["value"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() ?: return

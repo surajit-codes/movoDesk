@@ -167,6 +167,22 @@ public sealed class SessionManager
         return sessionId;
     }
 
+    public void MarkExternalSessionAuthenticated(string sessionId, string deviceId, string deviceName)
+    {
+        lock (_lock)
+        {
+            if (!_sessions.TryGetValue(sessionId, out var ctx))
+            {
+                return;
+            }
+            ctx.DeviceId = deviceId;
+            ctx.DeviceName = deviceName;
+            ctx.State = SessionState.Authenticated;
+            ctx.LastSeenUtc = _clock.UtcNow;
+        }
+        RaiseSnapshotChanged();
+    }
+
     public async Task HandleTextMessageAsync(string sessionId, string rawJson, CancellationToken ct)
     {
         ControlEnvelope env;

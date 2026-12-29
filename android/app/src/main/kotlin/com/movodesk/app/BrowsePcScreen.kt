@@ -286,30 +286,6 @@ fun BrowsePcScreen(
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Button(
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(14.dp),
-                onClick = onSendFilesClick
-            ) {
-                Icon(ActionIcons.Media, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Media")
-            }
-            OutlinedButton(
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(14.dp),
-                onClick = onSendAnyFilesClick
-            ) {
-                Icon(ActionIcons.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Files")
-            }
-        }
-
         snapshot.uploadProgress?.let { frac ->
             androidx.compose.material3.LinearProgressIndicator(
                 progress = { frac.coerceIn(0f, 1f) },

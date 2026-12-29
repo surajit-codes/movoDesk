@@ -116,11 +116,12 @@ public partial class MainWindow : Window
         };
         _clipboardTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1200) };
         _clipboardTimer.Tick += OnClipboardPollTick;
-        _fileBatchTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        _fileBatchTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
         _fileBatchTimer.Tick += (_, _) =>
         {
             _fileBatchTimer.Stop();
             _fileBatchCount = 0;
+            FileReceivedBanner.Visibility = Visibility.Collapsed;
         };
         _sessionManager.SnapshotChanged += OnSnapshotChanged;
         _sessionManager.PairingApprovalRequested += OnPairingApprovalRequested;
@@ -163,6 +164,7 @@ public partial class MainWindow : Window
         UpdateVcamStatusUi();
         UpdateVigemStatusUi();
         InitializeUpdateManager();
+        SourceInitialized += (_, _) => ApplyNativeWindowIcon();
         try
         {
             string themePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MovoDesk", "theme.txt");
@@ -198,7 +200,7 @@ public partial class MainWindow : Window
                     : $"Stopped ({lens} lens)";
             if (!active)
             {
-                CameraPlaceholderText.Visibility = Visibility.Visible;
+                ClearCameraPreviewUi();
             }
         });
         _sessionManager.PhoneStorageStatusReceived += (granted, ip, port, tok) => Dispatcher.Invoke(() =>
@@ -323,8 +325,118 @@ public partial class MainWindow : Window
 
         RefreshDeviceList();
         SourceInitialized += (_, _) => SetTitleBarDarkMode(dark: true);
+        Loaded += async (_, _) =>
+        {
+            if (!_wsServer.IsRunning)
+            {
+                await StartWifiServerInternalAsync(showBusyDialog: false);
+            }
+        };
         Closing += OnWindowClosing;
         Closed += OnWindowClosed;
+    }
+
+    private async void OnSendFilesToPhoneClick(object sender, RoutedEventArgs e)
+    {
+        var snap = _sessionManager.GetSnapshot();
+        if (snap.State != SessionState.Authenticated)
+        {
+            System.Windows.MessageBox.Show("Connect your Android phone first to send files.", "MovoDesk", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Send Files to Phone",
+            Multiselect = true,
+            CheckFileExists = true
+        };
+        if (dlg.ShowDialog(this) != true || dlg.FileNames.Length == 0) return;
+
+        int sentCount = 0;
+        foreach (string path in dlg.FileNames)
+        {
+            try
+            {
+                var fi = new FileInfo(path);
+                string token = _wsServer.RegisterHostPushFile(fi.FullName);
+                await _sessionManager.SendCommandToActiveSessionAsync("host.file_offer", new
+                {
+                    fileName = fi.Name,
+                    sizeBytes = fi.Length,
+                    token
+                });
+                sentCount++;
+            }
+            catch (Exception ex)
+            {
+                System.Windows.MessageBox.Show($"Could not send {Path.GetFileName(path)}: {ex.Message}", "MovoDesk", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
+        if (sentCount > 0)
+        {
+            FileReceivedText.Text = sentCount == 1
+                ? $"Offered {Path.GetFileName(dlg.FileNames[0])} to your phone!"
+                : $"Offered {sentCount} files to your phone!";
+            FileReceivedBanner.Visibility = Visibility.Visible;
+            _fileBatchTimer.Stop();
+            _fileBatchTimer.Start();
+        }
+    }
+
+    private void OnGentleMouseWheelScroll(object sender, System.Windows.Input.MouseWheelEventArgs e)
+    {
+        if (sender is System.Windows.Controls.ScrollViewer sv && sv.ScrollableHeight > 0)
+        {
+            double step = (e.Delta / 120.0) * 54.0;
+            double target = Math.Clamp(sv.VerticalOffset - step, 0, sv.ScrollableHeight);
+            sv.ScrollToVerticalOffset(target);
+            e.Handled = true;
+        }
+    }
+
+    private void OnDismissFileReceivedBannerClick(object sender, RoutedEventArgs e)
+    {
+        _fileBatchTimer.Stop();
+        _fileBatchCount = 0;
+        FileReceivedBanner.Visibility = Visibility.Collapsed;
+    }
+
+    private async Task<bool> StartWifiServerInternalAsync(bool showBusyDialog)
+    {
+        try
+        {
+            await _wsServer.StartAsync(MovoDeskWebSocketServer.DefaultPort);
+            var ip = MdnsServiceAdvertiser.GetPrimaryLanIpv4();
+            _mdns.Start(Environment.MachineName, _wsServer.Port, _hostIdentity.HostId);
+            ServerStatusText.Text = "Running";
+            ServerStatusText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(34, 197, 94));
+            EndpointText.Text = $"wss://{ip}:{_wsServer.Port}/ws/v1";
+            ToggleServerButton.Content = "Stop Wi-Fi Server";
+            TogglePairingButton.IsEnabled = true;
+            ResetPairingButton.IsEnabled = true;
+            _tray.UpdateTooltip($"MovoDesk: Running ({ip}:{_wsServer.Port})");
+            // Auto-show QR code immediately when Wi-Fi server starts (easier first-time pairing)
+            if (_sessionManager.GetSnapshot().State != SessionState.Authenticated)
+            {
+                ActivatePairingQrDisplay();
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            bool addrInUse = ex.Message.Contains("address already in use", StringComparison.OrdinalIgnoreCase)
+                || ex is System.Net.Sockets.SocketException se && se.SocketErrorCode == System.Net.Sockets.SocketError.AddressAlreadyInUse;
+            string msg = addrInUse
+                ? $"Port {MovoDeskWebSocketServer.DefaultPort} is already in use by another process or a previous MovoDesk instance.\n\nClose the other app using port {MovoDeskWebSocketServer.DefaultPort} and click Start Wi-Fi Server again."
+                : $"Server error: {ex.Message}";
+            ServerStatusText.Text = "Port busy";
+            ServerStatusText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(245, 158, 11));
+            if (showBusyDialog)
+            {
+                System.Windows.MessageBox.Show(msg, "MovoDesk", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            return false;
+        }
     }
 
     private void SetTitleBarDarkMode(bool dark)
@@ -348,21 +460,13 @@ public partial class MainWindow : Window
         {
             if (!_wsServer.IsRunning)
             {
-                await _wsServer.StartAsync(MovoDeskWebSocketServer.DefaultPort);
-                var ip = MdnsServiceAdvertiser.GetPrimaryLanIpv4();
-                _mdns.Start(Environment.MachineName, _wsServer.Port, _hostIdentity.HostId);
-                ServerStatusText.Text = "Running";
-                ServerStatusText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(34, 197, 94));
-                EndpointText.Text = $"wss://{ip}:{_wsServer.Port}/ws/v1";
-                ToggleServerButton.Content = "Stop Wi-Fi Server";
-                TogglePairingButton.IsEnabled = true;
-                ResetPairingButton.IsEnabled = true;
-                _tray.UpdateTooltip($"MovoDesk: Running ({ip}:{_wsServer.Port})");
+                await StartWifiServerInternalAsync(showBusyDialog: true);
             }
             else
             {
                 _sessionManager.StopPairingWindow();
                 _mdns.Stop();
+                await _sessionManager.DisconnectActiveSessionAsync();
                 await _wsServer.StopAsync();
                 ServerStatusText.Text = "Stopped";
                 ServerStatusText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(148, 163, 184));
@@ -511,25 +615,35 @@ public partial class MainWindow : Window
         UpdateRecordingIndicator(_captureService.IsRecording || _sessionManager.GetSnapshot().IsPreviewActive);
     }
 
-    private void OnTogglePairingClick(object sender, RoutedEventArgs e)
+    private void ActivatePairingQrDisplay()
     {
+        var window = _sessionManager.StartPairingWindow();
+        var ip = MdnsServiceAdvertiser.GetPrimaryLanIpv4();
+        string uri = CryptoTranscripts.BuildQrPairingUri(
+            _hostIdentity.HostId,
+            $"{ip}:{_wsServer.Port}",
+            _hostIdentity.CertificateSha256Base64Url,
+            window.TokenBase64Url);
+
+        QrUriBox.Text = uri;
+        QrImage.Source = RenderQrBitmap(uri);
+        QrImage.Visibility = Visibility.Visible;
+        QrPlaceholderText.Visibility = Visibility.Collapsed;
+        CopyQrButton.IsEnabled = true;
+        TogglePairingButton.Content = "Stop Pairing";
+    }
+
+    private async void OnTogglePairingClick(object sender, RoutedEventArgs e)
+    {
+        if (!_wsServer.IsRunning)
+        {
+            bool started = await StartWifiServerInternalAsync(showBusyDialog: true);
+            if (!started) return;
+        }
         var snap = _sessionManager.GetSnapshot();
         if (!snap.PairingActive)
         {
-            var window = _sessionManager.StartPairingWindow();
-            var ip = MdnsServiceAdvertiser.GetPrimaryLanIpv4();
-            string uri = CryptoTranscripts.BuildQrPairingUri(
-                _hostIdentity.HostId,
-                $"{ip}:{_wsServer.Port}",
-                _hostIdentity.CertificateSha256Base64Url,
-                window.TokenBase64Url);
-
-            QrUriBox.Text = uri;
-            QrImage.Source = RenderQrBitmap(uri);
-            QrImage.Visibility = Visibility.Visible;
-            QrPlaceholderText.Visibility = Visibility.Collapsed;
-            CopyQrButton.IsEnabled = true;
-            TogglePairingButton.Content = "Stop Pairing";
+            ActivatePairingQrDisplay();
         }
         else
         {
@@ -692,6 +806,15 @@ public partial class MainWindow : Window
                 StatusDot.Fill = new SolidColorBrush(System.Windows.Media.Color.FromRgb(7, 190, 184));
                 SessionStatusText.Text = $"{snapshot.ActiveDeviceName}{rtt}";
                 DisconnectReminderText.Visibility = Visibility.Visible;
+                // Auto-hide pairing QR once connected cleanly.
+                // Clear UI FIRST before StopPairingWindow() because StopPairingWindow fires SnapshotChanged synchronously!
+                if (snapshot.State == SessionState.Authenticated && QrImage.Visibility == Visibility.Visible)
+                {
+                    ClearQrDisplay();
+                    ApprovalPanel.Visibility = Visibility.Collapsed;
+                    _pendingSessionId = null;
+                    _sessionManager.StopPairingWindow();
+                }
             }
             else
             {
@@ -716,7 +839,10 @@ public partial class MainWindow : Window
         {
             Show();
             WindowState = WindowState.Normal;
+            Topmost = true;
             Activate();
+            Topmost = false;
+            ShowPage("Overview");
             _pendingSessionId = req.SessionId;
             ApprovalHeaderText.Text = $"Pending {req.Mode} Pairing Request";
             ApprovalDetailText.Text = $"{req.DeviceName} ({req.DeviceId}) • {req.RemoteIp}";
@@ -980,6 +1106,19 @@ public partial class MainWindow : Window
         }
     }
 
+    private void ClearCameraPreviewUi()
+    {
+        _cameraActive = false;
+        CameraStartStopBtn.Content = "Start Camera";
+        CameraPreviewImage.Source = null;
+        CameraPlaceholderText.Visibility = Visibility.Visible;
+        if (_cameraWindow is not null)
+        {
+            try { _cameraWindow.Close(); } catch { }
+            _cameraWindow = null;
+        }
+    }
+
     private async void OnCameraStartStopClick(object sender, RoutedEventArgs e)
     {
         if (!_cameraActive)
@@ -990,6 +1129,8 @@ public partial class MainWindow : Window
         else
         {
             await _sessionManager.SendCommandToActiveSessionAsync("camera.stop", new { });
+            CameraStatusText.Text = "Idle — Camera stopped.";
+            ClearCameraPreviewUi();
         }
     }
 
@@ -1667,6 +1808,102 @@ public partial class MainWindow : Window
             try { System.Windows.Clipboard.SetText(FirewallCmdBox.Text); }
             catch { }
         }
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Auto)]
+    private static extern IntPtr SendMessage(IntPtr hWnd, int Msg, IntPtr wParam, IntPtr lParam);
+
+    private System.Drawing.Icon? _nativeBigIcon;
+    private System.Drawing.Icon? _nativeSmallIcon;
+
+    private void ApplyNativeWindowIcon()
+    {
+        try
+        {
+            var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+            if (hwnd == IntPtr.Zero) return;
+            var res = System.Windows.Application.GetResourceStream(new Uri("pack://application:,,,/Assets/movodesk.ico"));
+            if (res?.Stream is null) return;
+            using var ms = new MemoryStream();
+            res.Stream.CopyTo(ms);
+            byte[] icoBytes = ms.ToArray();
+            using var bigStream = new MemoryStream(icoBytes);
+            using var smallStream = new MemoryStream(icoBytes);
+            _nativeBigIcon = new System.Drawing.Icon(bigStream, 48, 48);
+            _nativeSmallIcon = new System.Drawing.Icon(smallStream, 16, 16);
+            const int WM_SETICON = 0x0080;
+            SendMessage(hwnd, WM_SETICON, (IntPtr)1, _nativeBigIcon.Handle);   // ICON_BIG (taskbar/Alt+Tab)
+            SendMessage(hwnd, WM_SETICON, (IntPtr)0, _nativeSmallIcon.Handle); // ICON_SMALL (title bar)
+        }
+        catch { }
+    }
+
+    private void OnRestoreDefaultSettingsClick(object sender, RoutedEventArgs e)
+    {
+        var confirm = System.Windows.MessageBox.Show(
+            "Restore all MovoDesk desktop settings to their defaults?\n\n" +
+            "• Theme → Volt Dark\n" +
+            "• Capture & Sync permissions → Default\n" +
+            "• Launch at startup & minimize to tray → Off\n" +
+            "• Mic gain → 100%\n\n" +
+            "Your paired Android devices will NOT be removed.",
+            "Restore Default Settings",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question);
+        if (confirm != MessageBoxResult.Yes) return;
+
+        // Theme → Volt Dark
+        var active = (Style)FindResource("AccentButton");
+        var ghost = (Style)FindResource("GhostButton");
+        void SetPill(System.Windows.Controls.Button btn, bool on)
+        {
+            btn.ClearValue(BackgroundProperty);
+            btn.Style = on ? active : ghost;
+            if (!on) btn.Background = System.Windows.Media.Brushes.Transparent;
+            btn.BorderThickness = new Thickness(0);
+        }
+        ApplyTheme("VoltDark");
+        SetPill(ThemeVoltDarkBtn, true);
+        SetPill(ThemeOledBtn, false);
+        SetPill(ThemeCoralBtn, false);
+        SetPill(ThemePaperVoltBtn, false);
+        SetPill(ThemeLightBtn, false);
+        try
+        {
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MovoDesk");
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, "theme.txt"), "VoltDark");
+        }
+        catch { }
+
+        // Reset toggles & sliders
+        _suppressSettingsSync = true;
+        try
+        {
+            AllowClipboardSyncCheckBox.IsChecked = true;
+            AllowScreenshotCheckBox.IsChecked = false;
+            AllowRecordingCheckBox.IsChecked = false;
+            AllowPreviewCheckBox.IsChecked = false;
+            AllowFileBrowsingCheckBox.IsChecked = true;
+            MinimizeToTrayCheckBox.IsChecked = false;
+            AutostartCheckBox.IsChecked = false;
+            MicGainSlider.Value = 1.0;
+        }
+        finally
+        {
+            _suppressSettingsSync = false;
+        }
+
+        OnConsentToggled(this, new RoutedEventArgs());
+
+        try
+        {
+            string exePath = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "MovoDesk.Desktop.exe");
+            StartupManager.SetEnabled(false, exePath);
+        }
+        catch { }
+
+        System.Windows.MessageBox.Show("Default settings restored.", "MovoDesk", MessageBoxButton.OK, MessageBoxImage.Information);
     }
 
     private void ApplyTheme(string theme)

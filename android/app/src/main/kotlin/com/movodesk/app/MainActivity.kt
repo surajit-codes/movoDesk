@@ -100,8 +100,8 @@ class MainActivity : ComponentActivity() {
     private var foregroundVolumeClickActive = false
     private var hasOverlayPermission by mutableStateOf(false)
     private var phoneStorageServer: PhoneStorageServer? = null
-    private var phoneCameraStreamer: PhoneCameraStreamer? = null
-    private var phoneMicStreamer: PhoneMicStreamer? = null
+    internal var phoneCameraStreamer: PhoneCameraStreamer? = null
+    internal var phoneMicStreamer: PhoneMicStreamer? = null
     private var pendingCameraStartArgs: Triple<String, String, Int>? = null
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -139,6 +139,18 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         hasOverlayPermission = Settings.canDrawOverlays(this)
+
+        // Enable highest adaptive refresh rate (e.g., 120Hz LTPO dynamic scaling)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val bestMode = display?.supportedModes?.maxByOrNull { it.refreshRate }
+                if (bestMode != null && bestMode.refreshRate > 60f) {
+                    val lp = window.attributes
+                    lp.preferredDisplayModeId = bestMode.modeId
+                    window.attributes = lp
+                }
+            } catch (_: Exception) { }
+        }
 
         MovoDeskService.start(this)
         bindService(Intent(this, MovoDeskService::class.java), connection, Context.BIND_AUTO_CREATE)
@@ -672,6 +684,33 @@ class MainActivity : ComponentActivity() {
                         onRemoveHost = { hostId ->
                             svc.hostStore.removeHost(hostId)
                             pairedHosts = svc.hostStore.listHosts()
+                        },
+                        onRestoreDefaults = {
+                            val keepOnboarding = prefs.getBoolean("onboarding_done", true)
+                            prefs.edit().clear().putBoolean("onboarding_done", keepOnboarding).apply()
+                            themeName = "Volt Dark"
+                            keepAwake = true
+                            autoReconnect = true
+                            pointerAccel = true
+                            hapticsLevel = "Light"
+                            profileName = "Balanced"
+                            trackpadSens = 1.6f
+                            scrollSpeed = 3.0f
+                            airSens = 950f
+                            airSmooth = 0.35f
+                            cursorStyle = "system"
+                            volumeClickEnabled = false
+                            dwellToClickEnabled = false
+                            clutchModeEnabled = false
+                            guestSlidesOnly = false
+                            floatingBubbleEnabled = false
+                            useBleTransport = false
+                            btHidEnabled = false
+                            svc.btHidController.stop()
+                            svc.bleClient.disconnect()
+                            svc.setVolumeClickEnabled(false)
+                            svc.setDwellToClickEnabled(false)
+                            android.widget.Toast.makeText(this@MainActivity, "Default settings restored.", android.widget.Toast.LENGTH_SHORT).show()
                         }
                     )
                     }
@@ -1050,7 +1089,8 @@ private fun MovoDeskShell(
     onSelectTheme: (String) -> Unit,
     showOnboarding: Boolean,
     onDismissOnboarding: () -> Unit,
-    onRemoveHost: (String) -> Unit
+    onRemoveHost: (String) -> Unit,
+    onRestoreDefaults: () -> Unit = {}
 ) {
     val snapshot by sessionClient.snapshot.collectAsState()
     val bleStatus by bleClient.status.collectAsState()
@@ -1265,7 +1305,8 @@ private fun MovoDeskShell(
                     onSelectTheme = onSelectTheme,
                     showOnboarding = showOnboarding,
                     onDismissOnboarding = onDismissOnboarding,
-                    onRemoveHost = onRemoveHost
+                    onRemoveHost = onRemoveHost,
+                    onRestoreDefaults = onRestoreDefaults
                 )
             }
         }
@@ -1557,6 +1598,172 @@ private fun MovoDeskShell(
                     }
                 }
 
+                val localView = androidx.compose.ui.platform.LocalView.current
+                fun triggerPulse(pattern: LongArray? = null, durationMs: Long = 55L) {
+                    try {
+                        val vib = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? android.os.VibratorManager)?.defaultVibrator
+                        } else {
+                            @Suppress("DEPRECATION")
+                            context.getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator
+                        }
+                        if (vib != null && vib.hasVibrator()) {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                val attrs = android.os.VibrationAttributes.Builder()
+                                    .setUsage(android.os.VibrationAttributes.USAGE_NOTIFICATION)
+                                    .build()
+                                val effect = if (pattern != null) {
+                                    android.os.VibrationEffect.createWaveform(pattern, -1)
+                                } else {
+                                    android.os.VibrationEffect.createOneShot(durationMs, 255)
+                                }
+                                vib.vibrate(effect, attrs)
+                            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                val effect = if (pattern != null) {
+                                    android.os.VibrationEffect.createWaveform(pattern, -1)
+                                } else {
+                                    android.os.VibrationEffect.createOneShot(durationMs, 255)
+                                }
+                                vib.vibrate(effect)
+                            } else {
+                                @Suppress("DEPRECATION")
+                                vib.vibrate(durationMs)
+                            }
+                        } else {
+                            localView.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                        }
+                    } catch (_: Exception) {
+                        localView.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                    }
+                }
+
+                // Haptic feedback on connect/disconnect and Air Mouse state changes
+                val prevConnected = remember { mutableStateOf(isAnyConnected) }
+                LaunchedEffect(isAnyConnected) {
+                    if (prevConnected.value != isAnyConnected) {
+                        prevConnected.value = isAnyConnected
+                        if (isAnyConnected) triggerPulse(durationMs = 60L)
+                        else triggerPulse(pattern = longArrayOf(0, 50, 70, 70))
+                    }
+                }
+                val prevAir = remember { mutableStateOf(airMouseEnabled) }
+                LaunchedEffect(airMouseEnabled) {
+                    if (prevAir.value != airMouseEnabled) {
+                        prevAir.value = airMouseEnabled
+                        triggerPulse(durationMs = 45L)
+                    }
+                }
+
+                // Clear pairing approval hint after QR scan / SAS handshake
+                if (snapshot.state == SessionState.PAIRING_PENDING || snapshot.statusMessage.contains("approval", ignoreCase = true)) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            androidx.compose.material3.CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "Accept on your PC to continue pairing",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+
+                // Nearby Share-style live upload progress card (auto-hides on completion + pops success dialog)
+                var uploadSuccessMessage by remember { mutableStateOf<String?>(null) }
+                val wasUploading = remember { mutableStateOf(false) }
+                LaunchedEffect(snapshot.uploadProgress, snapshot.fileTransferStatus) {
+                    val active = snapshot.uploadProgress != null
+                    if (wasUploading.value && !active) {
+                        val msg = snapshot.fileTransferStatus.orEmpty()
+                        if (msg.contains("Saved", ignoreCase = true) || msg.contains("Sent", ignoreCase = true) || msg.contains("complete", ignoreCase = true)) {
+                            uploadSuccessMessage = msg
+                            triggerPulse(durationMs = 65L)
+                        }
+                    }
+                    wasUploading.value = active
+                }
+
+                snapshot.uploadProgress?.let { frac ->
+                    val pct = (frac.coerceIn(0f, 1f) * 100).toInt()
+                    val label = snapshot.fileTransferStatus ?: "Sending file..."
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            // Nearby Share circular progress ring with live %
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(44.dp)) {
+                                androidx.compose.material3.CircularProgressIndicator(
+                                    progress = { frac.coerceIn(0f, 1f) },
+                                    modifier = Modifier.size(44.dp),
+                                    strokeWidth = 3.5.dp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                )
+                                Text(
+                                    text = "$pct%",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text(
+                                    text = label,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1
+                                )
+                                androidx.compose.material3.LinearProgressIndicator(
+                                    progress = { frac.coerceIn(0f, 1f) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(4.dp)
+                                        .clip(RoundedCornerShape(2.dp)),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                uploadSuccessMessage?.let { doneMsg ->
+                    AlertDialog(
+                        onDismissRequest = { uploadSuccessMessage = null },
+                        title = { Text("Sent Successfully", fontWeight = FontWeight.Bold) },
+                        text = { Text(doneMsg) },
+                        confirmButton = {
+                            Button(onClick = { uploadSuccessMessage = null }) {
+                                Text("OK")
+                            }
+                        }
+                    )
+                }
+
                 snapshot.warningCode?.let { code ->
                     Row(
                         modifier = Modifier
@@ -1732,11 +1939,13 @@ private fun SettingsConnectScreen(
     onSelectTheme: (String) -> Unit,
     showOnboarding: Boolean,
     onDismissOnboarding: () -> Unit,
-    onRemoveHost: (String) -> Unit
+    onRemoveHost: (String) -> Unit,
+    onRestoreDefaults: () -> Unit = {}
 ) {
     val snapshot by sessionClient.snapshot.collectAsState()
     val discovered by mdns.hosts.collectAsState()
     var showAdvanced by remember { mutableStateOf(false) }
+    var showRestoreConfirm by remember { mutableStateOf(false) }
     var qrUriInput by remember { mutableStateOf("") }
     var manualEndpoint by remember { mutableStateOf("") }
     var localError by remember { mutableStateOf<String?>(null) }
@@ -1924,6 +2133,103 @@ private fun SettingsConnectScreen(
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
                     )
+                }
+            }
+            // Received Files from PC (opens Downloads/MovoDesk)
+            Surface(
+                onClick = {
+                    try {
+                        val intent = android.content.Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS)
+                        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        settingsCtx.startActivity(intent)
+                    } catch (_: Exception) {
+                        android.widget.Toast.makeText(settingsCtx, "Saved in Downloads/MovoDesk", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                },
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(vertical = 12.dp, horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    androidx.compose.material3.Icon(
+                        ActionIcons.Folder,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(19.dp)
+                    )
+                    androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp))
+                    Text(
+                        "Received Files (Downloads/MovoDesk)",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+
+            // Phone Camera Quick Controls (Flip, Torch, Stop & FPS)
+            val mainAct = settingsCtx as? MainActivity
+            if (mainAct != null) {
+                var camPreset by remember { mutableStateOf("720p|30") }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    androidx.compose.material3.Icon(ActionIcons.Camera, contentDescription = null, tint = androidx.compose.ui.graphics.Color(0xFFF472B6), modifier = Modifier.size(18.dp))
+                    Text("Camera Controls", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        onClick = {
+                            val s = mainAct.phoneCameraStreamer
+                            if (s != null && s.isActive) {
+                                s.switchLens(mainAct)
+                            } else {
+                                android.widget.Toast.makeText(settingsCtx, "Start camera from PC first", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    ) { Text("Flip", fontSize = 11.5.sp) }
+                    OutlinedButton(
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        onClick = {
+                            val s = mainAct.phoneCameraStreamer
+                            if (s != null && s.isActive) {
+                                s.toggleTorch()
+                            } else {
+                                android.widget.Toast.makeText(settingsCtx, "Start camera from PC first", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    ) { Text("Torch", fontSize = 11.5.sp) }
+                    Button(
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        onClick = {
+                            mainAct.phoneCameraStreamer?.stop()
+                            mainAct.phoneMicStreamer?.stop()
+                            android.widget.Toast.makeText(settingsCtx, "Camera stopped", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    ) { Text("Stop", fontSize = 11.5.sp) }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("720p|30" to "720p 30", "720p|60" to "720p 60", "1080p|30" to "1080p 30").forEach { (key, lbl) ->
+                        FilterChip(
+                            selected = camPreset == key,
+                            onClick = {
+                                camPreset = key
+                                val parts = key.split("|")
+                                val s = mainAct.phoneCameraStreamer
+                                if (s != null && s.isActive) {
+                                    s.start(mainAct, s.lens, parts[0], parts[1].toInt())
+                                }
+                            },
+                            label = { Text(lbl, fontSize = 11.sp) }
+                        )
+                    }
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2224,6 +2530,47 @@ private fun SettingsConnectScreen(
             }
         }
 
+        // Transport & Modes (directly below Paired Devices)
+        SettingsCard("TRANSPORT & MODES") {
+            val btCtx = LocalContext.current
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = !useBleTransport && !btHidEnabled, onClick = onSelectWifi, label = { Text("Wi-Fi") })
+                FilterChip(selected = useBleTransport, onClick = onSelectBle, label = { Text("BLE GATT") })
+                FilterChip(selected = btHidEnabled, onClick = { onToggleBtHid(!btHidEnabled) }, label = { Text("BT HID") })
+            }
+            if (useBleTransport) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "BLE: $bleStatus",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                    )
+                }
+            }
+            Text(
+                text = if (btHidEnabled) btHidStatus
+                else "Wi-Fi / BLE (Windows App): Pair once via Wi-Fi QR first, then switch to BLE (click Start BLE on PC).\nBluetooth HID (No App Needed): Smart TVs, PC, Mac & Linux for Mouse, Keyboard & TV Remote.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            OutlinedButton(
+                onClick = {
+                    try {
+                        btCtx.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                    } catch (_: Exception) {}
+                },
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Open Bluetooth Settings (Pair PC / TV)", fontSize = 12.sp)
+            }
+        }
+
         // DPI & Smoothing Presets
         SettingsCard("DPI & SMOOTHING PRESETS") {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2329,20 +2676,6 @@ private fun SettingsConnectScreen(
             ) { Text("Allow Unrestricted Battery (Screen-Off Click)", fontSize = 12.sp) }
             Text(
                 "Holds a partial WakeLock + WifiLock while Volume Click is enabled. Some Android OEM ROMs still restrict background/screen-off volume presses unless battery is set to Unrestricted. Use the Floating Click Bubble or Notification actions as fallback.",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-
-        // Transport & Modes (Server vs Serverless BT HID)
-        SettingsCard("TRANSPORT & MODES") {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = !useBleTransport && !btHidEnabled, onClick = onSelectWifi, label = { Text("Wi-Fi") })
-                FilterChip(selected = useBleTransport, onClick = onSelectBle, label = { Text("BLE GATT") })
-                FilterChip(selected = btHidEnabled, onClick = { onToggleBtHid(!btHidEnabled) }, label = { Text("BT HID") })
-            }
-            Text(
-                text = if (btHidEnabled) btHidStatus else "Wi-Fi / BLE (Windows App): Full MovoDesk feature set (screenshots, recording, file transfer, live preview).\nBluetooth HID (No App Needed): Smart TVs (Android TV / Google TV / Samsung / LG), PC, Mac & Linux for Mouse, Keyboard & TV Remote.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -2549,6 +2882,31 @@ private fun SettingsConnectScreen(
             ) {
                 Text("Visit Website", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
+            OutlinedButton(
+                onClick = { showRestoreConfirm = true },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, androidx.compose.ui.graphics.Color(0x66EF4444))
+            ) {
+                Text("Restore Default Settings", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = androidx.compose.ui.graphics.Color(0xFFF87171))
+            }
+        }
+
+        if (showRestoreConfirm) {
+            AlertDialog(
+                onDismissRequest = { showRestoreConfirm = false },
+                title = { Text("Restore Default Settings?") },
+                text = { Text("Resets theme (Volt Dark), sensitivity, scroll speed, haptics, cursor style, transport mode, and background toggles to defaults. Your paired PCs will stay saved.") },
+                confirmButton = {
+                    Button(onClick = {
+                        showRestoreConfirm = false
+                        onRestoreDefaults()
+                    }) { Text("Restore") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showRestoreConfirm = false }) { Text("Cancel") }
+                }
+            )
         }
 
         TextButton(onClick = { showAdvanced = !showAdvanced }) {

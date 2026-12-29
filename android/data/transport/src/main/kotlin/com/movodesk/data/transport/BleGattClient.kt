@@ -74,11 +74,24 @@ class BleGattClient(
     private var fastPathSeq: UShort = 0u
     private var lastFastSendMs = 0L
 
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var activeScanCallback: ScanCallback? = null
+    private var scanTimeoutRunnable: Runnable? = null
+    private val writeQueue = ArrayDeque<PendingWrite>()
+    private var writeInFlight = false
+
+    private data class PendingWrite(
+        val characteristic: BluetoothGattCharacteristic,
+        val chunk: ByteArray,
+        val writeType: Int
+    )
+
     fun scanAndConnect() {
+        stopScan()
         val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
         val adapter = bm.adapter
         if (adapter == null || !adapter.isEnabled) {
-            _status.value = "Bluetooth is OFF"
+            _status.value = "Bluetooth is OFF — turn it ON first"
             return
         }
         val scanner = adapter.bluetoothLeScanner ?: run {
@@ -87,25 +100,61 @@ class BleGattClient(
         }
 
         _status.value = "Scanning for MovoDesk BLE host..."
-        val filter = ScanFilter.Builder().setServiceUuid(ParcelUuid(BleConstants.SERVICE_UUID)).build()
         val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+        val targetUuid = ParcelUuid(BleConstants.SERVICE_UUID)
 
         val callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
-                scanner.stopScan(this)
-                _status.value = "Found host (RSSI ${result.rssi}) — connecting..."
-                connect(result.device)
+                val uuids = result.scanRecord?.serviceUuids
+                if (uuids != null && uuids.contains(targetUuid)) {
+                    stopScan()
+                    _status.value = "Found host (RSSI ${result.rssi}) — connecting..."
+                    connect(result.device)
+                }
             }
 
             override fun onScanFailed(errorCode: Int) {
+                stopScan()
                 _status.value = "BLE scan failed (code $errorCode)"
             }
         }
-        scanner.startScan(listOf(filter), settings, callback)
+        activeScanCallback = callback
+        try {
+            // Unfiltered scan checks serviceUuids in callback because some Windows Realtek/Intel adapters
+            // put the 128-bit UUID in the scan response instead of the primary advertisement packet.
+            scanner.startScan(null, settings, callback)
+            val timeout = Runnable {
+                if (activeScanCallback === callback) {
+                    stopScan()
+                    _status.value = "No MovoDesk BLE host found — click Start BLE on PC & retry"
+                }
+            }
+            scanTimeoutRunnable = timeout
+            mainHandler.postDelayed(timeout, 10_000L)
+        } catch (ex: Exception) {
+            stopScan()
+            _status.value = "BLE scan error: ${ex.message}"
+        }
+    }
+
+    private fun stopScan() {
+        scanTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        scanTimeoutRunnable = null
+        val cb = activeScanCallback ?: return
+        activeScanCallback = null
+        try {
+            val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
+            bm.adapter?.bluetoothLeScanner?.stopScan(cb)
+        } catch (_: Exception) { }
     }
 
     fun disconnect() {
+        stopScan()
         _authenticated.value = false
+        synchronized(writeQueue) {
+            writeQueue.clear()
+            writeInFlight = false
+        }
         sessionCrypto?.close()
         sessionCrypto = null
         clientEphemeralKp = null
@@ -200,7 +249,22 @@ class BleGattClient(
             }
 
             override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
+                if (status != BluetoothGatt.GATT_SUCCESS) {
+                    _status.value = "BLE CCCD subscribe failed ($status)"
+                    return
+                }
                 sendBleHello()
+            }
+
+            override fun onCharacteristicWrite(
+                g: BluetoothGatt,
+                characteristic: BluetoothGattCharacteristic,
+                status: Int
+            ) {
+                synchronized(writeQueue) {
+                    writeInFlight = false
+                }
+                drainWriteQueue(g)
             }
 
             @Suppress("DEPRECATION")
@@ -309,19 +373,34 @@ class BleGattClient(
         } else {
             BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
         }
-        for (chunk in BleChunkCodec.split(payload, negotiatedMtu)) {
-            if (Build.VERSION.SDK_INT >= 33) {
-                val res = g.writeCharacteristic(char, chunk, writeType)
-                if (res != BluetoothStatusCodes.SUCCESS && !noResponse) {
-                    break
-                }
-            } else {
-                @Suppress("DEPRECATION")
-                char.writeType = writeType
-                @Suppress("DEPRECATION")
-                char.value = chunk
-                @Suppress("DEPRECATION")
-                g.writeCharacteristic(char)
+        val chunks = BleChunkCodec.split(payload, negotiatedMtu)
+        synchronized(writeQueue) {
+            for (chunk in chunks) {
+                writeQueue.addLast(PendingWrite(char, chunk, writeType))
+            }
+        }
+        drainWriteQueue(g)
+    }
+
+    private fun drainWriteQueue(g: BluetoothGatt) {
+        val next = synchronized(writeQueue) {
+            if (writeInFlight || writeQueue.isEmpty()) return
+            writeInFlight = true
+            writeQueue.removeFirst()
+        }
+        val started = if (Build.VERSION.SDK_INT >= 33) {
+            g.writeCharacteristic(next.characteristic, next.chunk, next.writeType) == BluetoothStatusCodes.SUCCESS
+        } else {
+            @Suppress("DEPRECATION")
+            next.characteristic.writeType = next.writeType
+            @Suppress("DEPRECATION")
+            next.characteristic.value = next.chunk
+            @Suppress("DEPRECATION")
+            g.writeCharacteristic(next.characteristic)
+        }
+        if (!started) {
+            synchronized(writeQueue) {
+                writeInFlight = false
             }
         }
     }

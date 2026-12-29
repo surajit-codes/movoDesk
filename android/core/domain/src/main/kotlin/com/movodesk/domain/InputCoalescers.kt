@@ -56,9 +56,10 @@ class ScrollDeltaCoalescer {
     private var pendingY = 0.0
 
     @Synchronized
-    fun add(rawDx: Float, rawDy: Float, scale: Float = 2.0f) {
-        pendingX += rawDx * scale
-        pendingY += rawDy * scale
+    fun add(rawDx: Float, rawDy: Float, scale: Float = 1.0f) {
+        // Gentle normalized scroll scaling (prevents abnormally fast jumps on high-DPI touchscreens)
+        pendingX += (rawDx * scale * 0.45).coerceIn(-120.0, 120.0)
+        pendingY += (rawDy * scale * 0.45).coerceIn(-120.0, 120.0)
     }
 
     @Synchronized

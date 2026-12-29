@@ -790,13 +790,12 @@ fun TrackpadScreen(
                 ) { Text("Keys", fontSize = 12.sp, color = MovoSecondary) }
             }
 
-            // Right-edge scroll strip
+            // Sleek right-edge vertical scroll strip (matching Air Mouse rail)
             Box(
                 modifier = Modifier
-                    .width(34.dp)
+                    .width(42.dp)
                     .fillMaxHeight()
-                    .background(MovoSurface)
-                    .border(1.dp, MovoSecondary.copy(alpha = 0.35f))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
                     .pointerInput(scrollSpeed) {
                         awaitEachGesture {
                             val first = awaitFirstDown(requireUnconsumed = false)
@@ -818,7 +817,21 @@ fun TrackpadScreen(
                     },
                 contentAlignment = Alignment.Center
             ) {
-                Text("▲\n⋮\n▼", fontSize = 10.sp, lineHeight = 14.sp, color = MovoSecondary)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxHeight().padding(vertical = 76.dp)
+                ) {
+                    Text("▲", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                    Text(
+                        "S\nC\nR\nO\nL\nL",
+                        fontSize = 9.sp,
+                        lineHeight = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text("▼", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                }
             }
         }
 

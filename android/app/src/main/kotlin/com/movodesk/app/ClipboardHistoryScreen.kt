@@ -321,11 +321,11 @@ fun ClipboardHistoryScreen(
             }
         }
 
-        // Bottom Pill Composer + Quick Paste Chip (no extra WindowInsets.ime — window already uses adjustResize)
+        // Bottom Pill Composer + Quick Paste Chip (properly clears both nav bar and IME keyboard)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
+                .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {

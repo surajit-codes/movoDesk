@@ -1,5 +1,7 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.WebSockets;
+using System.Security.Cryptography;
 using System.Text;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -68,6 +70,7 @@ public sealed class MovoDeskWebSocketServer : IAsyncDisposable
         app.MapPut("/api/v1/mirror", HandlePhoneMirrorFrameAsync);
         app.MapPut("/api/v1/camera/frame", HandlePhoneCameraFrameAsync);
         app.MapPut("/api/v1/camera/audio", HandlePhoneCameraAudioAsync);
+        app.MapGet("/api/v1/host/push/{token}", HandleHostPushDownloadAsync);
 
         await app.StartAsync(ct);
         _app = app;
@@ -82,6 +85,40 @@ public sealed class MovoDeskWebSocketServer : IAsyncDisposable
             await app.StopAsync(ct);
             await app.DisposeAsync();
         }
+    }
+
+    private sealed record HostPushEntry(string FullPath, string FileName, long SizeBytes, DateTimeOffset ExpiresAtUtc);
+    private readonly ConcurrentDictionary<string, HostPushEntry> _hostPushFiles = new();
+
+    public string RegisterHostPushFile(string fullPath, TimeSpan? ttl = null)
+    {
+        var fi = new FileInfo(fullPath);
+        if (!fi.Exists) throw new FileNotFoundException("File not found.", fullPath);
+        byte[] raw = RandomNumberGenerator.GetBytes(24);
+        string token = Convert.ToBase64String(raw).Replace('+', '-').Replace('/', '_').TrimEnd('=');
+        _hostPushFiles[token] = new HostPushEntry(
+            fi.FullName,
+            fi.Name,
+            fi.Length,
+            DateTimeOffset.UtcNow + (ttl ?? TimeSpan.FromMinutes(10)));
+        return token;
+    }
+
+    private async Task HandleHostPushDownloadAsync(HttpContext context)
+    {
+        string token = context.Request.RouteValues["token"]?.ToString() ?? "";
+        if (!_hostPushFiles.TryGetValue(token, out var entry) || entry.ExpiresAtUtc < DateTimeOffset.UtcNow || !File.Exists(entry.FullPath))
+        {
+            _hostPushFiles.TryRemove(token, out _);
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            await context.Response.WriteAsync("File offer expired or missing.");
+            return;
+        }
+        context.Response.ContentType = "application/octet-stream";
+        context.Response.ContentLength = entry.SizeBytes;
+        context.Response.Headers["Content-Disposition"] = $"attachment; filename=\"{Uri.EscapeDataString(entry.FileName)}\"";
+        await using var fs = new FileStream(entry.FullPath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, useAsync: true);
+        await fs.CopyToAsync(context.Response.Body, context.RequestAborted);
     }
 
     private async Task HandleClipboardUploadAsync(HttpContext context)

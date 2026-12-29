@@ -53,7 +53,7 @@ class PhoneCameraStreamer(
     ) {
         lens = if (requestedLens == "front") "front" else "back"
         resolution = if (requestedRes == "1080p") "1080p" else "720p"
-        targetFps = requestedFps.coerceIn(5, 30)
+        targetFps = requestedFps.coerceIn(5, 60)
 
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
@@ -62,14 +62,14 @@ class PhoneCameraStreamer(
                 provider = p
                 p.unbindAll()
 
-                val targetSize = if (resolution == "1080p") Size(1280, 720) else Size(960, 540)
+                val targetSize = if (resolution == "1080p") Size(1920, 1080) else Size(1280, 720)
                 val analysis = ImageAnalysis.Builder()
                     .setTargetResolution(targetSize)
                     .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
 
-                val minIntervalMs = (1000L / targetFps).coerceAtLeast(33L)
+                val minIntervalMs = (1000L / targetFps).coerceAtLeast(16L)
                 analysis.setAnalyzer(executor) { proxy ->
                     try {
                         val now = System.currentTimeMillis()

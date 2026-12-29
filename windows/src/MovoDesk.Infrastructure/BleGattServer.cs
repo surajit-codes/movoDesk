@@ -28,6 +28,7 @@ public sealed class BleGattServer : IDisposable
     private BleSessionCrypto? _activeCrypto;
     private string? _activeSessionId;
     private string? _pendingDeviceId;
+    private string? _pendingDeviceName;
     private bool _handshakeComplete;
     private readonly BleChunkCodec.Reassembler _controlReassembler = new();
     private readonly BleChunkCodec.Reassembler _fastReassembler = new();
@@ -71,8 +72,8 @@ public sealed class BleGattServer : IDisposable
         provider.AdvertisementStatusChanged += (_, args) =>
         {
             SetStatus(args.Status == GattServiceProviderAdvertisementStatus.Started
-                ? "Advertising (BLE Ready — AEAD Mandatory)"
-                : $"Advertising status: {args.Status}");
+                ? "Ready — connect from Android (Pair PC → BLE)"
+                : $"Bluetooth status: {args.Status}");
         };
 
         var controlRx = await provider.Service.CreateCharacteristicAsync(
@@ -191,8 +192,18 @@ public sealed class BleGattServer : IDisposable
                 var env = ControlEnvelopeCodec.Decode(json);
                 if (env.Type == BleConstants.ConfirmMessageType && _activeSessionId is not null)
                 {
-                    lock (_lock) { _handshakeComplete = true; }
-                    SetStatus($"BLE Authenticated: {_pendingDeviceId}");
+                    string devId;
+                    string devName;
+                    string authSid;
+                    lock (_lock)
+                    {
+                        _handshakeComplete = true;
+                        authSid = _activeSessionId;
+                        devId = _pendingDeviceId ?? "";
+                        devName = _pendingDeviceName ?? "Android Phone";
+                    }
+                    _sessionManager.MarkExternalSessionAuthenticated(authSid, devId, devName);
+                    SetStatus($"BLE Connected: {devName}");
                 }
                 return;
             }
@@ -328,7 +339,8 @@ public sealed class BleGattServer : IDisposable
             _activeCrypto?.Dispose();
             _activeCrypto = crypto;
             _activeSessionId = sid;
-            _pendingDeviceId = device.DeviceName;
+            _pendingDeviceId = device.DeviceId;
+            _pendingDeviceName = device.DeviceName;
             _handshakeComplete = false;
         }
 
@@ -339,7 +351,21 @@ public sealed class BleGattServer : IDisposable
     {
         var tx = _controlTxChar;
         if (tx is null) return;
-        foreach (byte[] chunk in BleChunkCodec.Split(payload, attMtu: BleConstants.TargetAttMtu))
+        int attMtu = BleConstants.MinimumAttMtu;
+        try
+        {
+            if (tx.SubscribedClients.Count > 0)
+            {
+                int minPdu = tx.SubscribedClients.Min(c => (int)c.Session.MaxPduSize);
+                if (minPdu >= BleConstants.MinimumAttMtu)
+                {
+                    attMtu = Math.Min(minPdu, BleConstants.TargetAttMtu);
+                }
+            }
+        }
+        catch { }
+
+        foreach (byte[] chunk in BleChunkCodec.Split(payload, attMtu: attMtu))
         {
             await tx.NotifyValueAsync(chunk.AsBuffer());
         }
@@ -356,6 +382,7 @@ public sealed class BleGattServer : IDisposable
             _activeCrypto = null;
             _activeSessionId = null;
             _pendingDeviceId = null;
+            _pendingDeviceName = null;
             _handshakeComplete = false;
             _controlReassembler.Reset();
             _fastReassembler.Reset();
