@@ -54,6 +54,8 @@ public sealed class VirtualCamBridge : IDisposable
     public bool IsVirtualCameraActive => _virtualCameraPtr != IntPtr.Zero;
 
     public static string InstalledDllPath => Path.Combine(InstallDir, DllName);
+    public static string LiveFramePath => Path.Combine(InstallDir, "live_frame.jpg");
+    public static string LiveFrameTempPath => Path.Combine(InstallDir, "live_frame.tmp");
     public static string BundledVcamDllPath => Path.Combine(AppContext.BaseDirectory, "vcam", DllName);
     public static string? FindSourceDllPath()
     {
@@ -144,6 +146,7 @@ public sealed class VirtualCamBridge : IDisposable
         {
             ReleaseVirtualCameraPointer(camPtr);
         }
+        try { if (File.Exists(LiveFramePath)) File.Delete(LiveFramePath); } catch { }
     }
 
     private static void ReleaseVirtualCameraPointer(IntPtr camPtr)
@@ -178,6 +181,17 @@ public sealed class VirtualCamBridge : IDisposable
             _accessor.Write(0, _seq);
             _accessor.Write(8, jpegBytes.Length);
             _accessor.WriteArray(12, jpegBytes, 0, jpegBytes.Length);
+        }
+        catch { }
+
+        // Cross-session handoff for Windows 11 FrameServer (Session 0 LOCAL SERVICE cannot open Session 1 Local\ MMF).
+        try
+        {
+            if (Directory.Exists(InstallDir))
+            {
+                File.WriteAllBytes(LiveFrameTempPath, jpegBytes);
+                File.Move(LiveFrameTempPath, LiveFramePath, overwrite: true);
+            }
         }
         catch { }
     }

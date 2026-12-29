@@ -44,6 +44,7 @@ static const CLSID CLSID_MovoDeskVirtualCam =
     { 0xb8e7a2c1, 0x5f4d, 0x4e91, { 0x9b, 0x1a, 0x8d, 0x6c, 0x3e, 0x2f, 0x4a, 0x10 } };
 
 static constexpr const wchar_t* kSharedMemoryName = L"Local\\MovoDeskVirtualCamFrame";
+static constexpr const wchar_t* kLiveFramePath    = L"C:\\ProgramData\\MovoDesk\\vcam\\live_frame.jpg";
 static constexpr const wchar_t* kFriendlyName     = L"MovoDesk Camera";
 static constexpr const wchar_t* kClsidString      = L"{B8E7A2C1-5F4D-4E91-9B1A-8D6C3E2F4A10}";
 
@@ -192,6 +193,13 @@ public:
 
     const std::vector<uint8_t>& ReadLatestNv12()
     {
+        // Primary: cross-session JPEG file readable by FrameServer (LOCAL SERVICE / Session 0).
+        if (ReadFromLiveFile())
+        {
+            return _lastNv12;
+        }
+
+        // Fallback: same-session shared memory.
         if (!_view)
         {
             _hMap = OpenFileMappingW(FILE_MAP_READ, FALSE, kSharedMemoryName);
@@ -223,9 +231,57 @@ public:
     }
 
 private:
+    bool ReadFromLiveFile()
+    {
+        WIN32_FILE_ATTRIBUTE_DATA fad = {};
+        if (!GetFileAttributesExW(kLiveFramePath, GetFileExInfoStandard, &fad))
+        {
+            return false;
+        }
+        const uint64_t stamp = (static_cast<uint64_t>(fad.ftLastWriteTime.dwHighDateTime) << 32)
+            | static_cast<uint64_t>(fad.ftLastWriteTime.dwLowDateTime);
+        if (stamp == _lastFileStamp && _hasFileFrame)
+        {
+            return true;
+        }
+        const DWORD fileSize = fad.nFileSizeLow;
+        if (fad.nFileSizeHigh != 0 || fileSize == 0 || fileSize >= kMaxFrameMem)
+        {
+            return _hasFileFrame;
+        }
+
+        HANDLE hFile = CreateFileW(
+            kLiveFramePath, GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hFile == INVALID_HANDLE_VALUE)
+        {
+            return _hasFileFrame;
+        }
+
+        _jpegScratch.resize(fileSize);
+        DWORD bytesRead = 0;
+        BOOL ok = ReadFile(hFile, _jpegScratch.data(), fileSize, &bytesRead, nullptr);
+        CloseHandle(hFile);
+
+        if (ok && bytesRead == fileSize)
+        {
+            std::vector<uint8_t> decoded;
+            if (DecodeJpegToNv12(_jpegScratch.data(), bytesRead, kVideoWidth, kVideoHeight, decoded))
+            {
+                _lastNv12.swap(decoded);
+                _lastFileStamp = stamp;
+                _hasFileFrame = true;
+            }
+        }
+        return _hasFileFrame;
+    }
+
     HANDLE _hMap = nullptr;
     const uint8_t* _view = nullptr;
     int64_t _lastSeq = 0;
+    uint64_t _lastFileStamp = 0;
+    bool _hasFileFrame = false;
     std::vector<uint8_t> _jpegScratch;
     std::vector<uint8_t> _lastNv12;
 };
@@ -357,6 +413,15 @@ public:
         if (_shutdown || !_pEventQueue) return MF_E_SHUTDOWN;
         if (!_active) return MF_E_INVALIDREQUEST;
 
+        // Pace output cleanly to ~30 fps so browsers don't spin at 180+ fps
+        const ULONGLONG nowMs = GetTickCount64();
+        const ULONGLONG targetMs = 1000ULL / kVideoFps;
+        if (_lastFrameTickMs != 0 && (nowMs - _lastFrameTickMs) < targetMs)
+        {
+            Sleep(static_cast<DWORD>(targetMs - (nowMs - _lastFrameTickMs)));
+        }
+        _lastFrameTickMs = GetTickCount64();
+
         const std::vector<uint8_t>& nv12 = _reader.ReadLatestNv12();
 
         IMFMediaBuffer* pBuffer = nullptr;
@@ -433,6 +498,7 @@ private:
     IMFMediaEventQueue* _pEventQueue = nullptr;
     SharedFrameReader _reader;
     uint64_t _frameIndex = 0;
+    ULONGLONG _lastFrameTickMs = 0;
     bool _active = false;
     bool _shutdown = false;
 };
