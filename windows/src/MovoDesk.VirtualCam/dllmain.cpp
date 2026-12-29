@@ -247,8 +247,17 @@ static HRESULT CreateNv12MediaType(IMFMediaType** ppType)
     hr = pType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
     if (SUCCEEDED(hr)) hr = pType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
     if (SUCCEEDED(hr)) hr = pType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+    if (SUCCEEDED(hr)) hr = pType->SetUINT32(MF_MT_ALL_SAMPLES_INDEPENDENT, TRUE);
+    if (SUCCEEDED(hr)) hr = pType->SetUINT32(MF_MT_FIXED_SIZE_SAMPLES, TRUE);
+    if (SUCCEEDED(hr)) hr = pType->SetUINT32(MF_MT_SAMPLE_SIZE, kNv12ByteSize);
+    if (SUCCEEDED(hr)) hr = pType->SetUINT32(MF_MT_DEFAULT_STRIDE, kVideoWidth);
+    if (SUCCEEDED(hr)) hr = pType->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709);
+    if (SUCCEEDED(hr)) hr = pType->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT601);
+    if (SUCCEEDED(hr)) hr = pType->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709);
     if (SUCCEEDED(hr)) hr = MFSetAttributeSize(pType, MF_MT_FRAME_SIZE, kVideoWidth, kVideoHeight);
     if (SUCCEEDED(hr)) hr = MFSetAttributeRatio(pType, MF_MT_FRAME_RATE, kVideoFps, 1);
+    if (SUCCEEDED(hr)) hr = MFSetAttributeRatio(pType, MF_MT_FRAME_RATE_RANGE_MIN, kVideoFps, 1);
+    if (SUCCEEDED(hr)) hr = MFSetAttributeRatio(pType, MF_MT_FRAME_RATE_RANGE_MAX, kVideoFps, 1);
     if (SUCCEEDED(hr)) hr = MFSetAttributeRatio(pType, MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
     if (SUCCEEDED(hr)) hr = pType->SetUINT32(MF_MT_AVG_BITRATE, kVideoWidth * kVideoHeight * kVideoFps * 12 / 8);
 
@@ -368,7 +377,7 @@ public:
         if (SUCCEEDED(hr)) hr = pSample->AddBuffer(pBuffer);
         if (SUCCEEDED(hr))
         {
-            LONGLONG ts = static_cast<LONGLONG>(_frameIndex * kFrameDurHns);
+            LONGLONG ts = MFGetSystemTime();
             pSample->SetSampleTime(ts);
             pSample->SetSampleDuration(static_cast<LONGLONG>(kFrameDurHns));
             if (pToken) pSample->SetUnknown(MFSampleExtension_Token, pToken);
