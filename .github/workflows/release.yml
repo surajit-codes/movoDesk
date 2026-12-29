@@ -69,7 +69,8 @@ jobs:
       - name: Pack Velopack installer (Setup.exe + delta packages)
         shell: pwsh
         run: |
-          $version = if ($env:GITHUB_REF_NAME -match '^v(.+)$') { $matches[1] } else { '1.0.0' }
+          $version = if ($env:GITHUB_REF_NAME -match '^v\.?(\d+\.\d+\.\d+(?:[-+].+)?)$') { $matches[1] } else { '1.0.0' }
+          Write-Host "Packing Velopack version: $version (ref: $env:GITHUB_REF_NAME)"
           vpk pack --packId MovoDesk --packVersion $version --packDir artifacts/publish-win --mainExe MovoDesk.Desktop.exe --packTitle MovoDesk --icon windows/src/MovoDesk.Desktop/Assets/movodesk.ico --outputDir artifacts/velopack
 
       - name: Upload Windows artifacts
@@ -92,8 +93,10 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Accept Android SDK licenses & make gradlew executable
+        run: |
+          chmod +x android/gradlew
+          yes | "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
 
       - name: Run Android tests & build APK
         working-directory: android
