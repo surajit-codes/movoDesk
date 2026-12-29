@@ -2159,7 +2159,7 @@ private fun SettingsConnectScreen(
                         shape = RoundedCornerShape(16.dp),
                         border = androidx.compose.foundation.BorderStroke(
                             1.dp,
-                            if (isThisActive) androidx.compose.ui.graphics.Color(0xFF07BEB8) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+                            if (isThisActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
                         ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -2172,13 +2172,13 @@ private fun SettingsConnectScreen(
                                     modifier = Modifier
                                         .size(44.dp)
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(if (isThisActive) androidx.compose.ui.graphics.Color(0x2807BEB8) else androidx.compose.ui.graphics.Color(0x2064748B)),
+                                        .background(if (isThisActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f)),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     androidx.compose.material3.Icon(
                                         ActionIcons.PcMirror,
                                         contentDescription = "Windows PC",
-                                        tint = if (isThisActive) androidx.compose.ui.graphics.Color(0xFF2DD4BF) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        tint = if (isThisActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(22.dp)
                                     )
                                 }
@@ -2187,7 +2187,7 @@ private fun SettingsConnectScreen(
                                     Text(
                                         if (isThisActive) "Connected • Local Wi-Fi" else host.endpoint.substringBefore("/"),
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (isThisActive) androidx.compose.ui.graphics.Color(0xFF2DD4BF) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = if (isThisActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1
                                     )
                                 }
@@ -2265,10 +2265,10 @@ private fun SettingsConnectScreen(
                     Surface(
                         onClick = { onSelectCursorStyle(id) },
                         shape = RoundedCornerShape(14.dp),
-                        color = if (active) androidx.compose.ui.graphics.Color(0x2807BEB8) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                         border = androidx.compose.foundation.BorderStroke(
                             width = if (active) 1.5.dp else 1.dp,
-                            color = if (active) androidx.compose.ui.graphics.Color(0xFF07BEB8) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
                         ),
                         modifier = Modifier.weight(1f)
                     ) {
@@ -2280,14 +2280,14 @@ private fun SettingsConnectScreen(
                             androidx.compose.material3.Icon(
                                 icon,
                                 contentDescription = label,
-                                tint = if (active) androidx.compose.ui.graphics.Color(0xFF2DD4BF) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(22.dp)
                             )
                             Text(
                                 label,
                                 fontSize = 11.sp,
                                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (active) androidx.compose.ui.graphics.Color(0xFF2DD4BF) else MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }

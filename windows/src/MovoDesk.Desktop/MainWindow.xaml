@@ -389,13 +389,15 @@
                 <!-- Footer: Connection Status + Actions + Theme Switcher -->
                 <StackPanel DockPanel.Dock="Bottom" VerticalAlignment="Bottom" Margin="0,16,0,0">
                     <Border Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="12" Padding="12,10" Margin="0,0,0,10">
-                        <StackPanel>
-                            <StackPanel Orientation="Horizontal">
+                        <DockPanel LastChildFill="True">
+                            <TextBlock x:Name="DisconnectReminderText" DockPanel.Dock="Right" Text="ⓘ" FontSize="13.5" FontWeight="Bold" Foreground="#FBBF24"
+                                       VerticalAlignment="Center" Margin="6,0,0,0" Cursor="Hand" Visibility="Collapsed"
+                                       ToolTip="Don't forget to disconnect when done — otherwise your PC stays accessible." />
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <Ellipse x:Name="StatusDot" Width="8" Height="8" Fill="#64748B" Margin="0,0,9,0" VerticalAlignment="Center" />
                                 <TextBlock x:Name="SessionStatusText" Text="Idle — No device" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
                             </StackPanel>
-                            <TextBlock x:Name="DisconnectReminderText" Text="Don't forget to disconnect when done — otherwise your PC stays accessible." FontSize="9.5" Foreground="#FBBF24" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed" />
-                        </StackPanel>
+                        </DockPanel>
                     </Border>
 
                     <UniformGrid Columns="2" Margin="0,0,0,14">
@@ -424,8 +426,9 @@
                     </DockPanel>
                 </StackPanel>
 
-                <!-- Navigation List with Modern 24x24 Lucide-style Icons in Tinted Badges -->
-                <StackPanel DockPanel.Dock="Top">
+                <!-- Scrollable Navigation List with Modern 24x24 Lucide-style Icons in Tinted Badges -->
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0,0,4,0">
+                <StackPanel>
                     <TextBlock Text="WORKSPACE" FontSize="9.5" FontWeight="Bold" Foreground="{DynamicResource TextMutedBrush}" Margin="12,0,0,8" />
 
                     <Button x:Name="NavOverviewBtn" Style="{StaticResource NavButtonActive}" Margin="0,0,0,4" Click="OnNavOverviewClick">
@@ -532,6 +535,7 @@
                         </StackPanel>
                     </Button>
                 </StackPanel>
+                </ScrollViewer>
             </DockPanel>
         </Border>
 
@@ -883,7 +887,7 @@
                             <Button Content="Show in Folder" Style="{StaticResource GhostButton}" FontSize="11" Padding="11,5" Margin="0,0,6,0" Click="OnSelectedRevealClick" />
                             <Button Content="Delete" Style="{StaticResource GhostButton}" FontSize="11" Padding="11,5" Click="OnSelectedDeleteClick" />
                         </StackPanel>
-                        <WrapPanel>
+                        <WrapPanel x:Name="FileCategoryTabsPanel">
                             <Button Content="All" Tag="All" Style="{StaticResource AccentButton}" Padding="12,6" FontSize="11.5" Margin="0,0,6,4" Click="OnFileCategoryFilterClick" />
                             <Button Content="Photos" Tag="Photos" Style="{StaticResource GhostButton}" Padding="12,6" FontSize="11.5" Margin="0,0,6,4" Click="OnFileCategoryFilterClick" />
                             <Button Content="Videos" Tag="Videos" Style="{StaticResource GhostButton}" Padding="12,6" FontSize="11.5" Margin="0,0,6,4" Click="OnFileCategoryFilterClick" />

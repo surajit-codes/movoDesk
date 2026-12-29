@@ -745,16 +745,16 @@ public partial class MainWindow : Window
             _activeFileSort = sort;
             var active = (Style)FindResource("AccentButton");
             var ghost = (Style)FindResource("GhostButton");
-            var accent = (System.Windows.Media.Brush)FindResource("AccentBrush");
-            SortDateBtn.Style = sort == "Date" ? active : ghost;
-            SortDateBtn.Background = sort == "Date" ? accent : System.Windows.Media.Brushes.Transparent;
-            SortDateBtn.BorderThickness = new Thickness(0);
-            SortNameBtn.Style = sort == "Name" ? active : ghost;
-            SortNameBtn.Background = sort == "Name" ? accent : System.Windows.Media.Brushes.Transparent;
-            SortNameBtn.BorderThickness = new Thickness(0);
-            SortSizeBtn.Style = sort == "Size" ? active : ghost;
-            SortSizeBtn.Background = sort == "Size" ? accent : System.Windows.Media.Brushes.Transparent;
-            SortSizeBtn.BorderThickness = new Thickness(0);
+            void SetSortPill(System.Windows.Controls.Button btn, bool on)
+            {
+                btn.ClearValue(BackgroundProperty);
+                btn.Style = on ? active : ghost;
+                if (!on) btn.Background = System.Windows.Media.Brushes.Transparent;
+                btn.BorderThickness = new Thickness(0);
+            }
+            SetSortPill(SortDateBtn, sort == "Date");
+            SetSortPill(SortNameBtn, sort == "Name");
+            SetSortPill(SortSizeBtn, sort == "Size");
             if (IsLoaded) RefreshFilesHub();
         }
     }
@@ -1617,6 +1617,16 @@ public partial class MainWindow : Window
         if (sender is System.Windows.Controls.Button { Tag: string cat })
         {
             _activeFileCategory = cat;
+            var active = (Style)FindResource("AccentButton");
+            var ghost = (Style)FindResource("GhostButton");
+            foreach (var child in FileCategoryTabsPanel.Children)
+            {
+                if (child is System.Windows.Controls.Button btn && btn.Tag is string tag)
+                {
+                    btn.ClearValue(BackgroundProperty);
+                    btn.Style = tag == cat ? active : ghost;
+                }
+            }
             RefreshFilesHub();
         }
     }
@@ -1627,15 +1637,14 @@ public partial class MainWindow : Window
         {
             var active = (Style)FindResource("AccentButton");
             var ghost = (Style)FindResource("GhostButton");
-            var accentBrush = (System.Windows.Media.Brush)FindResource("AccentBrush");
             void SetPill(System.Windows.Controls.Button btn, bool on)
             {
+                btn.ClearValue(BackgroundProperty);
                 btn.Style = on ? active : ghost;
-                btn.Background = on ? accentBrush : System.Windows.Media.Brushes.Transparent;
+                if (!on) btn.Background = System.Windows.Media.Brushes.Transparent;
                 btn.BorderThickness = new Thickness(0);
             }
             ApplyTheme(theme);
-            accentBrush = (System.Windows.Media.Brush)FindResource("AccentBrush");
             SetPill(ThemeVoltDarkBtn, theme == "VoltDark");
             SetPill(ThemeOledBtn, theme == "SlateOled");
             SetPill(ThemeCoralBtn, theme == "CoralSlate");
