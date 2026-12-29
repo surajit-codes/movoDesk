@@ -48,7 +48,8 @@ class InputCoalescerTest {
         val drained = scroll.drain()
         assertNotNull(drained)
         assertEquals(0.toShort(), drained!!.first)
-        assertEquals(20.toShort(), drained.second)
+        // Scaled by 0.45 gentle factor: (0.1 + 20.0) * 0.45 = 9.045 -> 9
+        assertEquals(9.toShort(), drained.second)
     }
 
     @Test
