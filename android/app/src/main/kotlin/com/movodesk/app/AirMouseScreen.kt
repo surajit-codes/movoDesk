@@ -297,7 +297,7 @@ fun AirMouseScreen(
                             Column {
                                 Text("Floating Bubble", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                                 Text(
-                                    if (floatingBubbleEnabled) "Showing L / R / Drag / Clip overlay" else "Off — tap to show click bubble",
+                                    if (floatingBubbleEnabled) "Tap=L • 2×Tap=R • Hold=Drag • Pinch=Resize" else "Off — tap to show click bubble",
                                     fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

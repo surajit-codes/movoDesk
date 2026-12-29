@@ -445,6 +445,9 @@ class MainActivity : ComponentActivity() {
                                     "screenshot" -> prefs.edit().putBoolean("pc_perm_shot", value).apply()
                                     "recording" -> prefs.edit().putBoolean("pc_perm_rec", value).apply()
                                     "preview" -> prefs.edit().putBoolean("pc_perm_preview", value).apply()
+                                    "cam_720p_30" -> if (value) prefs.edit().putString("camera_preset", "720p|30").apply()
+                                    "cam_720p_60" -> if (value) prefs.edit().putString("camera_preset", "720p|60").apply()
+                                    "cam_1080p_30" -> if (value) prefs.edit().putString("camera_preset", "1080p|30").apply()
                                     "fileBrowsing" -> prefs.edit().putBoolean("pc_perm_files", value).apply()
                                 }
                                 android.widget.Toast.makeText(
@@ -2172,10 +2175,11 @@ private fun SettingsConnectScreen(
                 }
             }
 
-            // Phone Camera Quick Controls (Flip, Torch, Stop & FPS)
+            // Phone Camera Quick Controls (Flip, Torch, Stop & FPS — synced with Windows)
             val mainAct = settingsCtx as? MainActivity
             if (mainAct != null) {
-                var camPreset by remember { mutableStateOf("720p|30") }
+                val camPrefs = settingsCtx.getSharedPreferences("movodesk_ui_prefs", Context.MODE_PRIVATE)
+                var camPreset by remember { mutableStateOf(camPrefs.getString("camera_preset", "720p|30") ?: "720p|30") }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     androidx.compose.material3.Icon(ActionIcons.Camera, contentDescription = null, tint = androidx.compose.ui.graphics.Color(0xFFF472B6), modifier = Modifier.size(18.dp))
                     Text("Camera Controls", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -2221,7 +2225,9 @@ private fun SettingsConnectScreen(
                             selected = camPreset == key,
                             onClick = {
                                 camPreset = key
+                                camPrefs.edit().putString("camera_preset", key).apply()
                                 val parts = key.split("|")
+                                sessionClient.sendSettingsSync("cam_${parts[0]}_${parts[1]}", true)
                                 val s = mainAct.phoneCameraStreamer
                                 if (s != null && s.isActive) {
                                     s.start(mainAct, s.lens, parts[0], parts[1].toInt())

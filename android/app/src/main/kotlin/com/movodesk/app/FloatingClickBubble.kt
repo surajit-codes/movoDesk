@@ -2,26 +2,33 @@ package com.movodesk.app
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.WindowManager
-import android.widget.LinearLayout
+import android.widget.FrameLayout
 import android.widget.TextView
+import kotlin.math.abs
 
 /**
- * Modern OLED dark glass draggable floating dock (SYSTEM_ALERT_WINDOW)
- * with direct live resize (- / +), Left/Right click, Drag Hold, Pause Air Mouse,
- * quick Clip sync, and Close — preserving screen position across resizes.
+ * Single sleek, theme-matched floating gesture button (SYSTEM_ALERT_WINDOW) designed
+ * for eyes-free Air Mouse clicking without clutter:
+ *  - Single Tap   -> Left Click
+ *  - Double Tap   -> Right Click
+ *  - Long Press   -> Toggle Drag Hold (glows in accent color while locked)
+ *  - Drag         -> Move bubble anywhere on screen
+ *  - Two-Finger Pinch -> Zoom in / out to resize (saved automatically)
  */
 class FloatingClickBubble(
     private val context: Context,
@@ -33,9 +40,10 @@ class FloatingClickBubble(
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val prefs = context.getSharedPreferences("movodesk_ui_prefs", Context.MODE_PRIVATE)
+    private val handler = Handler(Looper.getMainLooper())
     private var rootView: View? = null
     private var dragLocked = false
-    private var scaleFactor: Float = prefs.getFloat("bubble_scale_factor", 1.0f).coerceIn(0.72f, 1.45f)
+    private var bubbleSizeDp: Float = prefs.getFloat("bubble_size_dp", 62f).coerceIn(44f, 116f)
     private var lastX: Int = -1
     private var lastY: Int = -1
 
@@ -45,26 +53,7 @@ class FloatingClickBubble(
     fun canDrawOverlays(): Boolean = Settings.canDrawOverlays(context)
 
     private fun dp(value: Int): Int =
-        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value * scaleFactor, context.resources.displayMetrics).toInt()
-
-    private fun makePillButtonBg(fillHex: String, strokeHex: String, radiusDp: Int = 18, strokeDp: Int = 1): GradientDrawable =
-        GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(radiusDp).toFloat()
-            setColor(Color.parseColor(fillHex))
-            setStroke(dp(strokeDp).coerceAtLeast(1), Color.parseColor(strokeHex))
-        }
-
-    private fun resizeBy(delta: Float) {
-        val next = (scaleFactor + delta).coerceIn(0.72f, 1.45f)
-        if (next == scaleFactor) return
-        scaleFactor = next
-        prefs.edit().putFloat("bubble_scale_factor", scaleFactor).apply()
-        val savedX = lastX
-        val savedY = lastY
-        hide()
-        show(savedX, savedY)
-    }
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), context.resources.displayMetrics).toInt()
 
     @SuppressLint("ClickableViewAccessibility")
     fun show(initialPosX: Int = -1, initialPosY: Int = -1) {
@@ -79,8 +68,8 @@ class FloatingClickBubble(
         }
 
         val dm = context.resources.displayMetrics
-        val startX = if (initialPosX >= 0) initialPosX else if (lastX >= 0) lastX else dp(12)
-        val startY = if (initialPosY >= 0) initialPosY else if (lastY >= 0) lastY else (dm.heightPixels * 0.35f).toInt()
+        val startX = if (initialPosX >= 0) initialPosX else if (lastX >= 0) lastX else dp(18)
+        val startY = if (initialPosY >= 0) initialPosY else if (lastY >= 0) lastY else (dm.heightPixels * 0.40f).toInt()
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -94,244 +83,215 @@ class FloatingClickBubble(
             y = startY
         }
 
-        // Resolve active theme palette from movodesk_ui_prefs so the bubble matches the app live
-        data class BubblePalette(
-            val pillBg: String,
-            val pillStroke: String,
-            val btnBg: String,
-            val btnStroke: String,
-            val btnText: String,
-            val mutedText: String,
+        data class BubbleTheme(
+            val idleBg: String,
+            val idleStroke: String,
+            val idleText: String,
             val accentBg: String,
             val accentStroke: String,
-            val accentText: String,
-            val clipBg: String,
-            val clipStroke: String,
-            val clipText: String,
-            val closeBg: String,
-            val closeStroke: String,
-            val closeText: String
+            val accentText: String
         )
-        val palette = when (prefs.getString("theme_name", "Volt Dark") ?: "Volt Dark") {
-            "Paper Volt" -> BubblePalette(
-                pillBg = "#F2FFFFFF", pillStroke = "#280A0A0B",
-                btnBg = "#E9EBE5", btnStroke = "#220A0A0B", btnText = "#0A0A0B", mutedText = "#52525B",
-                accentBg = "#4D7C0F", accentStroke = "#65A30D", accentText = "#FFFFFF",
-                clipBg = "#E5F2C9", clipStroke = "#664D7C0F", clipText = "#1A2E05",
-                closeBg = "#FEE2E2", closeStroke = "#66EF4444", closeText = "#991B1B"
-            )
-            "Glass Light" -> BubblePalette(
-                pillBg = "#F2FFFFFF", pillStroke = "#260F172A",
-                btnBg = "#E8EEF5", btnStroke = "#220F172A", btnText = "#0F172A", mutedText = "#475569",
-                accentBg = "#059690", accentStroke = "#07BEB8", accentText = "#FFFFFF",
-                clipBg = "#E0F2FE", clipStroke = "#660284C7", clipText = "#0369A1",
-                closeBg = "#FEE2E2", closeStroke = "#66EF4444", closeText = "#991B1B"
-            )
-            "Coral Slate" -> BubblePalette(
-                pillBg = "#EE23262E", pillStroke = "#44AED9E0",
-                btnBg = "#343946", btnStroke = "#38AED9E0", btnText = "#FAF3DD", mutedText = "#AED9E0",
-                accentBg = "#FFA69E", accentStroke = "#FFC4BF", accentText = "#23262E",
-                clipBg = "#264044", clipStroke = "#66B8F2E6", clipText = "#B8F2E6",
-                closeBg = "#4A252A", closeStroke = "#66F87171", closeText = "#FCA5A5"
-            )
-            "Glass Teal" -> BubblePalette(
-                pillBg = "#EE071314", pillStroke = "#443DCCC7",
-                btnBg = "#11282B", btnStroke = "#333DCCC7", btnText = "#E6FFFC", mutedText = "#7DBBB8",
-                accentBg = "#07BEB8", accentStroke = "#68D8D6", accentText = "#041213",
-                clipBg = "#0F2F36", clipStroke = "#5568D8D6", clipText = "#9CEAEF",
-                closeBg = "#2E1519", closeStroke = "#55EF4444", closeText = "#FCA5A5"
-            )
-            "Obsidian" -> BubblePalette(
-                pillBg = "#EE090B0E", pillStroke = "#389CEAEF",
-                btnBg = "#1C242D", btnStroke = "#33FFFFFF", btnText = "#F1F5F9", mutedText = "#94A3B8",
-                accentBg = "#38BDF8", accentStroke = "#7DD3FC", accentText = "#061522",
-                clipBg = "#142736", clipStroke = "#5538BDF8", clipText = "#7DD3FC",
-                closeBg = "#2E1519", closeStroke = "#55EF4444", closeText = "#FCA5A5"
-            )
-            else -> BubblePalette( // Volt Dark (default)
-                pillBg = "#EE050505", pillStroke = "#38FFFFFF",
-                btnBg = "#18181B", btnStroke = "#30FFFFFF", btnText = "#FFFFFF", mutedText = "#A1A1AA",
-                accentBg = "#BFFF00", accentStroke = "#D9FF66", accentText = "#050505",
-                clipBg = "#1D2605", clipStroke = "#55BFFF00", clipText = "#D9FF66",
-                closeBg = "#2E1519", closeStroke = "#55EF4444", closeText = "#FCA5A5"
-            )
+        // Theme-matched colors (matches Volt Dark, Paper Volt, Coral Slate, Glass Teal, Glass Light, Obsidian)
+        val theme = when (prefs.getString("theme_name", "Volt Dark") ?: "Volt Dark") {
+            "Paper Volt" -> BubbleTheme("#E8FFFFFF", "#554D7C0F", "#0A0A0B", "#4D7C0F", "#65A30D", "#FFFFFF")
+            "Glass Light" -> BubbleTheme("#E8FFFFFF", "#5507BEB8", "#0F172A", "#059690", "#07BEB8", "#FFFFFF")
+            "Coral Slate" -> BubbleTheme("#E623262E", "#77FFA69E", "#FAF3DD", "#FFA69E", "#FFC4BF", "#23262E")
+            "Glass Teal" -> BubbleTheme("#E6071314", "#7707BEB8", "#E6FFFC", "#07BEB8", "#68D8D6", "#041213")
+            "Obsidian" -> BubbleTheme("#E6090B0E", "#7738BDF8", "#F1F5F9", "#38BDF8", "#7DD3FC", "#061522")
+            else -> BubbleTheme("#E80A0A0B", "#99BFFF00", "#FFFFFF", "#BFFF00", "#D9FF66", "#050505") // Volt Dark
+        }
+        val idleBg = theme.idleBg
+        val idleStroke = theme.idleStroke
+        val idleText = theme.idleText
+        val accentBg = theme.accentBg
+        val accentStroke = theme.accentStroke
+        val accentText = theme.accentText
+
+        var sizePx = dp(bubbleSizeDp.toInt())
+        val container = FrameLayout(context).apply {
+            layoutParams = FrameLayout.LayoutParams(sizePx, sizePx)
+            elevation = dp(14).toFloat()
         }
 
-        val pill = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor(palette.pillBg))
-                cornerRadius = dp(24).toFloat()
-                setStroke(dp(1).coerceAtLeast(1), Color.parseColor(palette.pillStroke))
-            }
-            elevation = dp(12).toFloat()
-        }
-
-        val mainRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-
-        val utilRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(6), 0, 0)
-        }
-
-        fun makeActionButton(
-            label: String,
-            fill: String,
-            stroke: String,
-            textColor: String,
-            widthDp: Int,
-            heightDp: Int,
-            endMarginDp: Int = 6,
-            onClick: (TextView) -> Unit
-        ): TextView {
-            val tv = TextView(context).apply {
-                text = label
-                textSize = (if (label.length > 2) 11f else 13f) * scaleFactor.coerceIn(0.85f, 1.25f)
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                gravity = Gravity.CENTER
-                setTextColor(Color.parseColor(textColor))
-                background = makePillButtonBg(fill, stroke, 14, 1)
-                layoutParams = LinearLayout.LayoutParams(dp(widthDp), dp(heightDp)).apply {
-                    marginEnd = dp(endMarginDp)
-                }
-            }
-            tv.setOnTouchListener { v, ev ->
-                when (ev.action) {
-                    MotionEvent.ACTION_DOWN -> {
-                        v.alpha = 0.72f
-                        v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                        true
-                    }
-                    MotionEvent.ACTION_UP -> {
-                        v.alpha = 1f
-                        onClick(tv)
-                        true
-                    }
-                    MotionEvent.ACTION_CANCEL -> {
-                        v.alpha = 1f
-                        true
-                    }
-                    else -> false
-                }
-            }
-            return tv
-        }
-
-        // Dedicated free-drag handle (clamped strictly to screen bounds)
-        val handle = TextView(context).apply {
-            text = "⋮⋮"
-            textSize = 15f * scaleFactor.coerceIn(0.85f, 1.25f)
+        val label = TextView(context).apply {
+            text = "●"
+            textSize = (bubbleSizeDp * 0.29f).coerceIn(14f, 30f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             gravity = Gravity.CENTER
-            setTextColor(Color.parseColor(palette.mutedText))
-            layoutParams = LinearLayout.LayoutParams(dp(26), dp(46)).apply {
-                marginEnd = dp(4)
+            setTextColor(Color.parseColor(idleText))
+            layoutParams = FrameLayout.LayoutParams(sizePx, sizePx)
+        }
+        container.addView(label)
+
+        fun applyVisual(locked: Boolean, flashLabel: String? = null) {
+            container.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor(if (locked) accentBg else idleBg))
+                setStroke(dp(2).coerceAtLeast(2), Color.parseColor(if (locked) accentStroke else idleStroke))
+            }
+            label.setTextColor(Color.parseColor(if (locked) accentText else idleText))
+            label.text = flashLabel ?: if (locked) "HOLD" else "●"
+            label.textSize = if (locked || (flashLabel != null && flashLabel.length > 1)) {
+                (bubbleSizeDp * 0.18f).coerceIn(9f, 16f)
+            } else {
+                (bubbleSizeDp * 0.29f).coerceIn(14f, 30f)
             }
         }
 
-        var initialX = 0
-        var initialY = 0
-        var touchX = 0f
-        var touchY = 0f
-        handle.setOnTouchListener { _, event ->
-            val curDm = context.resources.displayMetrics
-            when (event.action) {
+        fun applySize(newSizeDp: Float) {
+            bubbleSizeDp = newSizeDp.coerceIn(44f, 116f)
+            sizePx = dp(bubbleSizeDp.toInt())
+            label.layoutParams = FrameLayout.LayoutParams(sizePx, sizePx)
+            params.width = sizePx
+            params.height = sizePx
+            params.x = params.x.coerceIn(0, (dm.widthPixels - sizePx).coerceAtLeast(0))
+            params.y = params.y.coerceIn(0, (dm.heightPixels - sizePx).coerceAtLeast(0))
+            lastX = params.x
+            lastY = params.y
+            applyVisual(dragLocked)
+            try { windowManager.updateViewLayout(container, params) } catch (_: Exception) {}
+        }
+
+        fun pulseLabel(tempText: String) {
+            applyVisual(dragLocked, tempText)
+            handler.postDelayed({
+                if (rootView != null) applyVisual(dragLocked)
+            }, 260L)
+        }
+
+        applyVisual(false)
+
+        var isScaling = false
+        val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                isScaling = true
+                return true
+            }
+
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                applySize(bubbleSizeDp * detector.scaleFactor)
+                return true
+            }
+
+            override fun onScaleEnd(detector: ScaleGestureDetector) {
+                prefs.edit().putFloat("bubble_size_dp", bubbleSizeDp).apply()
+            }
+        })
+
+        var downRawX = 0f
+        var downRawY = 0f
+        var downWinX = 0
+        var downWinY = 0
+        var isDragging = false
+        var longPressFired = false
+        var lastTapTime = 0L
+        var pendingSingleTap: Runnable? = null
+
+        val longPressRunnable = Runnable {
+            if (!isDragging && !isScaling) {
+                longPressFired = true
+                dragLocked = !dragLocked
+                container.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                onDragToggle(dragLocked)
+                applyVisual(dragLocked)
+            }
+        }
+
+        val slop = dp(10)
+
+        container.setOnTouchListener { v, event ->
+            scaleDetector.onTouchEvent(event)
+            if (event.pointerCount >= 2 || isScaling) {
+                handler.removeCallbacks(longPressRunnable)
+                pendingSingleTap?.let { handler.removeCallbacks(it) }
+                pendingSingleTap = null
+                if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                    isScaling = false
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(100).start()
+                }
+                return@setOnTouchListener true
+            }
+
+            when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    initialX = params.x
-                    initialY = params.y
-                    touchX = event.rawX
-                    touchY = event.rawY
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    downWinX = params.x
+                    downWinY = params.y
+                    isDragging = false
+                    longPressFired = false
+                    handler.postDelayed(longPressRunnable, 420L)
+                    v.animate().scaleX(0.92f).scaleY(0.92f).setDuration(80).start()
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val maxX = (curDm.widthPixels - pill.width).coerceAtLeast(0)
-                    val maxY = (curDm.heightPixels - pill.height).coerceAtLeast(0)
-                    params.x = (initialX + (event.rawX - touchX).toInt()).coerceIn(0, maxX)
-                    params.y = (initialY + (event.rawY - touchY).toInt()).coerceIn(dp(20), maxY)
-                    lastX = params.x
-                    lastY = params.y
-                    try { windowManager.updateViewLayout(pill, params) } catch (_: Exception) { }
+                    val dx = (event.rawX - downRawX).toInt()
+                    val dy = (event.rawY - downRawY).toInt()
+                    if (!isDragging && (abs(dx) > slop || abs(dy) > slop)) {
+                        isDragging = true
+                        handler.removeCallbacks(longPressRunnable)
+                        pendingSingleTap?.let { handler.removeCallbacks(it) }
+                        pendingSingleTap = null
+                    }
+                    if (isDragging) {
+                        params.x = (downWinX + dx).coerceIn(0, dm.widthPixels - sizePx)
+                        params.y = (downWinY + dy).coerceIn(0, dm.heightPixels - sizePx)
+                        lastX = params.x
+                        lastY = params.y
+                        try { windowManager.updateViewLayout(container, params) } catch (_: Exception) {}
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    handler.removeCallbacks(longPressRunnable)
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(100).start()
+                    if (!isDragging && !longPressFired && event.actionMasked == MotionEvent.ACTION_UP) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastTapTime < 280L) {
+                            // Double tap -> Right Click
+                            pendingSingleTap?.let { handler.removeCallbacks(it) }
+                            pendingSingleTap = null
+                            lastTapTime = 0L
+                            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                            onRightClick()
+                            pulseLabel("R")
+                        } else {
+                            // Wait briefly to distinguish single tap vs double tap
+                            lastTapTime = now
+                            val single = Runnable {
+                                pendingSingleTap = null
+                                v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                onLeftClick()
+                                pulseLabel("L")
+                            }
+                            pendingSingleTap = single
+                            handler.postDelayed(single, 260L)
+                        }
+                    }
                     true
                 }
                 else -> false
             }
         }
 
-        // Top row: Primary click controls
-        val leftBtn = makeActionButton("L", palette.accentBg, palette.accentStroke, palette.accentText, 54, 46) { onLeftClick() }
-        val rightBtn = makeActionButton("R", palette.btnBg, palette.btnStroke, palette.btnText, 48, 46) { onRightClick() }
-        val dragBtn = makeActionButton("Hold", palette.btnBg, palette.btnStroke, palette.mutedText, 50, 46, endMarginDp = 0) { tv ->
-            dragLocked = !dragLocked
-            tv.background = makePillButtonBg(
-                if (dragLocked) palette.accentBg else palette.btnBg,
-                if (dragLocked) palette.accentStroke else palette.btnStroke,
-                14, 1
-            )
-            tv.setTextColor(Color.parseColor(if (dragLocked) palette.accentText else palette.mutedText))
-            tv.text = if (dragLocked) "ON" else "Hold"
-            onDragToggle(dragLocked)
-        }
-
-        mainRow.addView(handle)
-        mainRow.addView(leftBtn)
-        mainRow.addView(rightBtn)
-        mainRow.addView(dragBtn)
-
-        // Bottom row: Utility + Direct Live Resize (− / +) + Close
-        val pauseBtn = makeActionButton("Pause", palette.btnBg, palette.btnStroke, palette.mutedText, 50, 34) {
-            onPauseAirMouse()
-        }
-        val syncClipBtn = makeActionButton("Clip", palette.clipBg, palette.clipStroke, palette.clipText, 42, 34) {
-            val intent = Intent(context, ClipboardTrampolineActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            }
-            try {
-                context.startActivity(intent)
-            } catch (_: Exception) { }
-        }
-        val shrinkBtn = makeActionButton("−", palette.btnBg, palette.btnStroke, palette.btnText, 34, 34) {
-            resizeBy(-0.14f)
-        }
-        val growBtn = makeActionButton("+", palette.btnBg, palette.btnStroke, palette.btnText, 34, 34) {
-            resizeBy(+0.14f)
-        }
-        val closeBtn = makeActionButton("×", palette.closeBg, palette.closeStroke, palette.closeText, 34, 34, endMarginDp = 0) {
-            if (dragLocked) {
-                dragLocked = false
-                onDragToggle(false)
-            }
-            hide()
-            onClose()
-        }
-
-        utilRow.addView(pauseBtn)
-        utilRow.addView(syncClipBtn)
-        utilRow.addView(shrinkBtn)
-        utilRow.addView(growBtn)
-        utilRow.addView(closeBtn)
-
-        pill.addView(mainRow)
-        pill.addView(utilRow)
-
         try {
-            windowManager.addView(pill, params)
-            rootView = pill
-            lastX = params.x
-            lastY = params.y
+            windowManager.addView(container, params)
+            rootView = container
         } catch (_: Exception) {
             rootView = null
         }
     }
 
     fun hide() {
-        rootView?.let {
-            try { windowManager.removeView(it) } catch (_: Exception) { }
-            rootView = null
+        handler.removeCallbacksAndMessages(null)
+        val view = rootView ?: return
+        rootView = null
+        if (dragLocked) {
+            dragLocked = false
+            try { onDragToggle(false) } catch (_: Exception) {}
         }
+        try {
+            windowManager.removeView(view)
+        } catch (_: Exception) { }
     }
 }

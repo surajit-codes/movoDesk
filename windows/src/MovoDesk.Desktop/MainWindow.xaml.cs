@@ -40,7 +40,7 @@ public partial class MainWindow : Window
     private UpdateManager? _updateManager;
     private UpdateInfo? _pendingUpdate;
     private string _selectedCameraRes = "720p";
-    private int _selectedCameraFps = 15;
+    private int _selectedCameraFps = 30;
     private byte[]? _lastCameraJpeg;
     private bool _cameraActive;
     private readonly HttpClient _phoneHttp = new() { Timeout = TimeSpan.FromSeconds(15) };
@@ -138,6 +138,7 @@ public partial class MainWindow : Window
         });
         _sessionManager.CameraFrameReceived += frame => Dispatcher.Invoke(() =>
         {
+            if (!_cameraActive) return;
             _lastCameraJpeg = frame;
             _vcamBridge.PublishJpegFrame(frame);
             try
@@ -244,6 +245,9 @@ public partial class MainWindow : Window
                     case "recording": AllowRecordingCheckBox.IsChecked = val; break;
                     case "preview": AllowPreviewCheckBox.IsChecked = val; break;
                     case "fileBrowsing": AllowFileBrowsingCheckBox.IsChecked = val; break;
+                    case "cam_720p_30": if (val) ApplyCameraPresetUi("720p", 30); break;
+                    case "cam_720p_60": if (val) ApplyCameraPresetUi("720p", 60); break;
+                    case "cam_1080p_30": if (val) ApplyCameraPresetUi("1080p", 30); break;
                 }
                 OnConsentToggled(this, new RoutedEventArgs());
             }
@@ -1091,6 +1095,13 @@ public partial class MainWindow : Window
     private void OnCameraResButtonClick(object sender, RoutedEventArgs e)
         => CameraResPopup.IsOpen = !CameraResPopup.IsOpen;
 
+    private void ApplyCameraPresetUi(string res, int fps)
+    {
+        _selectedCameraRes = res;
+        _selectedCameraFps = fps;
+        CameraResBtn.Content = $"{res} ({fps} fps)  ▾";
+    }
+
     private void OnCameraResOptionClick(object sender, RoutedEventArgs e)
     {
         CameraResPopup.IsOpen = false;
@@ -1101,6 +1112,11 @@ public partial class MainWindow : Window
             {
                 _selectedCameraRes = parts[0];
                 if (int.TryParse(parts[1], out int f)) _selectedCameraFps = f;
+                _ = _sessionManager.SendCommandToActiveSessionAsync("settings.sync", new { key = $"cam_{_selectedCameraRes}_{_selectedCameraFps}", value = true });
+                if (_cameraActive)
+                {
+                    _ = _sessionManager.SendCommandToActiveSessionAsync("camera.start", new { lens = "back", resolution = _selectedCameraRes, fps = _selectedCameraFps });
+                }
             }
             CameraResBtn.Content = $"{label}  ▾";
         }
@@ -1109,6 +1125,7 @@ public partial class MainWindow : Window
     private void ClearCameraPreviewUi()
     {
         _cameraActive = false;
+        _lastCameraJpeg = null;
         _vcamBridge.StopVirtualCamera();
         CameraStartStopBtn.Content = "Start Camera";
         CameraPreviewImage.Source = null;
@@ -1124,6 +1141,8 @@ public partial class MainWindow : Window
     {
         if (!_cameraActive)
         {
+            _cameraActive = true;
+            CameraStartStopBtn.Content = "Stop Camera";
             CameraStatusText.Text = "Requesting phone camera...";
             if (VirtualCamBridge.IsInstalled)
             {
@@ -1835,6 +1854,9 @@ public partial class MainWindow : Window
     [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Auto)]
     private static extern IntPtr SendMessage(IntPtr hWnd, int Msg, IntPtr wParam, IntPtr lParam);
 
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SetClassLongPtrW")]
+    private static extern IntPtr SetClassLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
     private System.Drawing.Icon? _nativeBigIcon;
     private System.Drawing.Icon? _nativeSmallIcon;
 
@@ -1856,6 +1878,11 @@ public partial class MainWindow : Window
             const int WM_SETICON = 0x0080;
             SendMessage(hwnd, WM_SETICON, (IntPtr)1, _nativeBigIcon.Handle);   // ICON_BIG (taskbar/Alt+Tab)
             SendMessage(hwnd, WM_SETICON, (IntPtr)0, _nativeSmallIcon.Handle); // ICON_SMALL (title bar)
+            if (IntPtr.Size == 8)
+            {
+                SetClassLongPtr64(hwnd, -14, _nativeBigIcon.Handle);   // GCLP_HICON
+                SetClassLongPtr64(hwnd, -34, _nativeSmallIcon.Handle); // GCLP_HICONSM
+            }
         }
         catch { }
     }
@@ -2292,6 +2319,7 @@ public partial class MainWindow : Window
     private async void OnClipboardPollTick(object? sender, EventArgs e)
     {
         if (!_sessionManager.CaptureConsent.AllowClipboardSync) return;
+        if (_sessionManager.GetSnapshot().State != SessionState.Authenticated) return;
         try
         {
             if (System.Windows.Clipboard.ContainsImage())
@@ -2322,6 +2350,7 @@ public partial class MainWindow : Window
                     if (hash != _lastClipboardHash && ClipboardValidator.IsValidTextPayload(text))
                     {
                         _lastClipboardHash = hash;
+                        RecordClipHistory(_deskClipHistory, text, "Auto-Sync");
                         await _sessionManager.PushClipboardTextAsync(text);
                         int bytes = System.Text.Encoding.UTF8.GetByteCount(text);
                         ClipboardLogText.Text = $"[{DateTime.Now:HH:mm:ss}] TX text ({bytes} B) — pushed to phone";

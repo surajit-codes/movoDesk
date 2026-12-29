@@ -1271,14 +1271,12 @@
                             <StackPanel>
                                 <TextBlock Text="VIDEO FEED" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Margin="0,0,0,8" />
                                 <Grid Margin="0,0,0,10">
-                                    <Button x:Name="CameraResBtn" Content="720p (15 fps)  ▾" Style="{StaticResource GhostButton}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="OnCameraResButtonClick" />
+                                    <Button x:Name="CameraResBtn" Content="720p (30 fps)  ▾" Style="{StaticResource GhostButton}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="OnCameraResButtonClick" />
                                     <Popup x:Name="CameraResPopup" PlacementTarget="{Binding ElementName=CameraResBtn}" Placement="Bottom" StaysOpen="False" AllowsTransparency="True">
                                         <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="10" Padding="5" MinWidth="220" Margin="0,4,0,0">
                                             <StackPanel>
-                                                <Button Content="720p (15 fps)" Tag="720p|15" Style="{StaticResource PickerRowButton}" Click="OnCameraResOptionClick" />
                                                 <Button Content="720p (30 fps)" Tag="720p|30" Style="{StaticResource PickerRowButton}" Click="OnCameraResOptionClick" />
                                                 <Button Content="720p (60 fps)" Tag="720p|60" Style="{StaticResource PickerRowButton}" Click="OnCameraResOptionClick" />
-                                                <Button Content="1080p (15 fps)" Tag="1080p|15" Style="{StaticResource PickerRowButton}" Click="OnCameraResOptionClick" />
                                                 <Button Content="1080p (30 fps)" Tag="1080p|30" Style="{StaticResource PickerRowButton}" Click="OnCameraResOptionClick" />
                                             </StackPanel>
                                         </Border>
