@@ -43,7 +43,9 @@ import kotlinx.coroutines.launch
 class MovoDeskService : Service() {
     companion object {
         const val CHANNEL_ID = "movodesk_connection"
+        const val LINK_CHANNEL_ID = "movodesk_alerts_v2"
         const val NOTIFICATION_ID = 4765
+        private val URL_REGEX = Regex("""https?://[^\s<>"{}|\\^`\[\]]+""", RegexOption.IGNORE_CASE)
         const val ACTION_DISCONNECT = "com.movodesk.app.ACTION_DISCONNECT"
         const val ACTION_LEFT_CLICK = "com.movodesk.app.ACTION_LEFT_CLICK"
         const val ACTION_RIGHT_CLICK = "com.movodesk.app.ACTION_RIGHT_CLICK"
@@ -52,6 +54,9 @@ class MovoDeskService : Service() {
 
         @Volatile
         var pendingClipboardTextSender: ((String) -> Unit)? = null
+
+        @Volatile
+        var pendingDwellThresholdUpdater: ((Long) -> Unit)? = null
 
         fun start(context: Context) {
             val intent = Intent(context, MovoDeskService::class.java)
@@ -84,6 +89,7 @@ class MovoDeskService : Service() {
 
     private var airSensorReader: AirMouseSensorReader? = null
     private var mediaSession: MediaSession? = null
+    private var silentAudioTrack: android.media.AudioTrack? = null
     private var floatingBubble: FloatingClickBubble? = null
     private var partialWakeLock: android.os.PowerManager.WakeLock? = null
     private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
@@ -99,6 +105,8 @@ class MovoDeskService : Service() {
 
     @Volatile
     private var dwellToClickEnabled: Boolean = false
+    @Volatile
+    private var dwellThresholdMs: Long = 800L
     private var dwellAccumulatedMs: Long = 0L
     private var dwellFiredForHold: Boolean = false
     private var lastSampleTimeMs: Long = 0L
@@ -252,12 +260,12 @@ class MovoDeskService : Service() {
                         coalesced = delta.coalesced
                     )
                 }
-            } else if (dwellToClickEnabled) {
+            } else if (dwellToClickEnabled && airActive) {
                 val now = System.currentTimeMillis()
                 val step = if (lastSampleTimeMs == 0L) 16L else (now - lastSampleTimeMs).coerceIn(1L, 100L)
                 lastSampleTimeMs = now
                 dwellAccumulatedMs += step
-                if (!dwellFiredForHold && dwellAccumulatedMs >= 950L) {
+                if (!dwellFiredForHold && dwellAccumulatedMs >= dwellThresholdMs) {
                     dwellFiredForHold = true
                     performBackgroundClick(MouseButtonCode.LEFT)
                 }
@@ -331,6 +339,13 @@ class MovoDeskService : Service() {
         lastSampleTimeMs = 0L
     }
 
+    fun setDwellThresholdMs(ms: Long) {
+        dwellThresholdMs = ms.coerceIn(100L, 2000L)
+        dwellAccumulatedMs = 0L
+        dwellFiredForHold = false
+        lastSampleTimeMs = 0L
+    }
+
     private fun ensureLocksAcquired() {
         if (partialWakeLock == null) {
             val pm = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
@@ -364,10 +379,50 @@ class MovoDeskService : Service() {
         volumeClickEnabled = enabled
         if (enabled) {
             ensureLocksAcquired()
+            // Start a silent zero-CPU AudioTrack so Android keeps routing hardware volume presses
+            // into our MediaSession VolumeProvider even when the screen is turned OFF.
+            if (silentAudioTrack == null) {
+                try {
+                    val sampleRate = 8000
+                    val minBuf = android.media.AudioTrack.getMinBufferSize(
+                        sampleRate,
+                        android.media.AudioFormat.CHANNEL_OUT_MONO,
+                        android.media.AudioFormat.ENCODING_PCM_16BIT
+                    ).coerceAtLeast(1024)
+                    val silence = ByteArray(minBuf)
+                    val track = android.media.AudioTrack.Builder()
+                        .setAudioAttributes(
+                            android.media.AudioAttributes.Builder()
+                                .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+                                .build()
+                        )
+                        .setAudioFormat(
+                            android.media.AudioFormat.Builder()
+                                .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
+                                .setSampleRate(sampleRate)
+                                .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO)
+                                .build()
+                        )
+                        .setBufferSizeInBytes(minBuf)
+                        .setTransferMode(android.media.AudioTrack.MODE_STATIC)
+                        .build()
+                    track.write(silence, 0, silence.size)
+                    track.setLoopPoints(0, silence.size / 2, -1)
+                    track.setVolume(0f)
+                    track.play()
+                    silentAudioTrack = track
+                } catch (_: Exception) { }
+            }
             if (mediaSession == null) {
                 val session = MediaSession(this, "MovoDeskAirMouse")
+                @Suppress("DEPRECATION")
+                session.setFlags(
+                    MediaSession.FLAG_HANDLES_MEDIA_BUTTONS or MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS
+                )
                 session.setPlaybackState(
                     PlaybackState.Builder()
+                        .setActions(PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE)
                         .setState(PlaybackState.STATE_PLAYING, 0L, 1f)
                         .build()
                 )
@@ -386,6 +441,9 @@ class MovoDeskService : Service() {
                 mediaSession = session
             }
         } else {
+            try { silentAudioTrack?.stop() } catch (_: Exception) { }
+            try { silentAudioTrack?.release() } catch (_: Exception) { }
+            silentAudioTrack = null
             mediaSession?.isActive = false
             mediaSession?.release()
             mediaSession = null
@@ -474,6 +532,7 @@ class MovoDeskService : Service() {
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 "MovoDesk Connection",
@@ -481,8 +540,140 @@ class MovoDeskService : Service() {
             ).apply {
                 description = "Keeps your active MovoDesk PC connection and background Air Mouse clicks alive."
             }
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.createNotificationChannel(channel)
+
+            val soundUri = android.net.Uri.parse("android.resource://$packageName/${R.raw.movodesk_notify}")
+            val soundAttrs = android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            val linkChannel = NotificationChannel(
+                LINK_CHANNEL_ID,
+                "Received Text, Links & Files",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Plays your MovoDesk alert sound for incoming clipboard text, websites, and files."
+                setSound(soundUri, soundAttrs)
+                enableVibration(true)
+            }
+            nm.createNotificationChannel(linkChannel)
+        }
+    }
+
+    fun showFileReceivedNotification(fileName: String, sizeBytes: Long) {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val nid = (System.currentTimeMillis() and 0xFFFF).toInt() + 2000
+        val openDownloads = Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val pi = PendingIntent.getActivity(
+            this,
+            nid,
+            openDownloads,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val sizeText = if (sizeBytes > 1024 * 1024) {
+            String.format("%.1f MB", sizeBytes / (1024.0 * 1024.0))
+        } else if (sizeBytes > 0) {
+            String.format("%.1f KB", sizeBytes / 1024.0)
+        } else "Saved"
+        val soundUri = android.net.Uri.parse("android.resource://$packageName/${R.raw.movodesk_notify}")
+        val notif = NotificationCompat.Builder(this, LINK_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle("File received from PC")
+            .setContentText("$fileName ($sizeText) → Downloads/MovoDesk")
+            .setSound(soundUri)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentIntent(pi)
+            .addAction(0, "Open Downloads", pi)
+            .build()
+        nm.notify(nid, notif)
+    }
+
+    fun showReceivedLinksNotification(text: String) {
+        val urls = URL_REGEX.findAll(text)
+            .map { it.value.trimEnd('.', ',', ')', ';') }
+            .distinct()
+            .take(5)
+            .toList()
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val baseId = (System.currentTimeMillis() and 0xFFFF).toInt() + 1000
+        val soundUri = android.net.Uri.parse("android.resource://$packageName/${R.raw.movodesk_notify}")
+
+        if (urls.isEmpty()) {
+            val clean = text.trim()
+            if (clean.isEmpty()) return
+            val openApp = PendingIntent.getActivity(
+                this,
+                baseId,
+                Intent(this, MainActivity::class.java),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val notif = NotificationCompat.Builder(this, LINK_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.ic_menu_edit)
+                .setContentTitle("Clipboard text received from PC")
+                .setContentText(clean)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(clean.take(400)))
+                .setSound(soundUri)
+                .setAutoCancel(true)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setContentIntent(openApp)
+                .build()
+            nm.notify(baseId, notif)
+            return
+        }
+
+        if (urls.size == 1) {
+            val url = urls.first()
+            val viewIntent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            // Try to auto-open immediately on phone (also show notification in case OS blocks background launch)
+            runCatching { startActivity(viewIntent) }
+            val openPi = PendingIntent.getActivity(
+                this,
+                baseId,
+                viewIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val isYt = url.contains("youtube.com", true) || url.contains("youtu.be", true)
+            val notif = NotificationCompat.Builder(this, LINK_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.ic_menu_share)
+                .setContentTitle(if (isYt) "YouTube link received — open?" else "Website received — open?")
+                .setContentText(url)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(url))
+                .setAutoCancel(true)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setContentIntent(openPi)
+                .addAction(0, if (isYt) "Open Video" else "Open Website", openPi)
+                .build()
+            nm.notify(baseId, notif)
+        } else {
+            urls.forEachIndexed { idx, url ->
+                val nid = baseId + idx
+                val viewIntent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                val openPi = PendingIntent.getActivity(
+                    this,
+                    nid,
+                    viewIntent,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                )
+                val host = runCatching { android.net.Uri.parse(url).host }.getOrNull() ?: url
+                val notif = NotificationCompat.Builder(this, LINK_CHANNEL_ID)
+                    .setSmallIcon(android.R.drawable.ic_menu_share)
+                    .setContentTitle("Tab ${idx + 1} of ${urls.size}: $host")
+                    .setContentText(url)
+                    .setAutoCancel(true)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setGroup("movodesk_sent_tabs")
+                    .setContentIntent(openPi)
+                    .addAction(0, "Open", openPi)
+                    .build()
+                nm.notify(nid, notif)
+            }
         }
     }
 

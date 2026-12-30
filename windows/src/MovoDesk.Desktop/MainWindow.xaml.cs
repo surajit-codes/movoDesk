@@ -36,6 +36,7 @@ public partial class MainWindow : Window
     private PhoneCameraWindow? _cameraWindow;
     private readonly PhoneAudioPlayer _audioPlayer = new();
     private readonly VirtualCamBridge _vcamBridge = new();
+    private readonly ExtensionBridgeServer _extensionBridge;
     private readonly ViGEmGamepadBackend _gamepadBackend = new();
     private UpdateManager? _updateManager;
     private UpdateInfo? _pendingUpdate;
@@ -50,7 +51,21 @@ public partial class MainWindow : Window
     private string _phoneStorageToken = "";
     private int _phoneLoadSeq;
     private bool _suppressSettingsSync;
-    private sealed record DeskClipItem(string Text, string Meta);
+    private sealed record DeskClipItem(string Text, string Meta)
+    {
+        public string? FirstUrl
+        {
+            get
+            {
+                var m = System.Text.RegularExpressions.Regex.Match(
+                    Text,
+                    @"https?://[^\s<>""{}|\\^`\[\]]+",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                return m.Success ? m.Value.TrimEnd('.', ',', ')', ';') : null;
+            }
+        }
+        public Visibility VisitVisibility => FirstUrl is not null ? Visibility.Visible : Visibility.Collapsed;
+    }
     private readonly List<DeskClipItem> _deskClipHistory = [];
     private readonly List<DeskClipItem> _phoneClipHistory = [];
     private string _activeClipTab = "Desk";
@@ -165,6 +180,24 @@ public partial class MainWindow : Window
         UpdateVcamStatusUi();
         UpdateVigemStatusUi();
         InitializeUpdateManager();
+        _extensionBridge = new ExtensionBridgeServer(
+            _sessionManager,
+            text => Dispatcher.BeginInvoke(() =>
+            {
+                RecordClipHistory(_deskClipHistory, text, "From Browser");
+            }),
+            async filePath =>
+            {
+                var fi = new FileInfo(filePath);
+                string token = _wsServer.RegisterHostPushFile(fi.FullName);
+                await _sessionManager.SendCommandToActiveSessionAsync("host.file_offer", new
+                {
+                    fileName = fi.Name,
+                    sizeBytes = fi.Length,
+                    token
+                });
+            });
+        _extensionBridge.Start();
         SourceInitialized += (_, _) => ApplyNativeWindowIcon();
         try
         {
@@ -258,6 +291,24 @@ public partial class MainWindow : Window
         });
         _sessionManager.ClipboardTextWriter = async text =>
         {
+            if (text.StartsWith("open_url:", StringComparison.OrdinalIgnoreCase))
+            {
+                var targetUrl = text["open_url:".Length..].Trim();
+                if (targetUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                    targetUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                {
+                    await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
+                    {
+                        try
+                        {
+                            Process.Start(new ProcessStartInfo(targetUrl) { UseShellExecute = true });
+                            RecordClipHistory(_phoneClipHistory, targetUrl, "Opened on PC");
+                        }
+                        catch { }
+                    });
+                    return new ClipboardWriteResult(true, "Opened on PC", targetUrl.Length);
+                }
+            }
             return await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
             {
                 _lastClipboardHash = HashString("T:" + text);
@@ -313,10 +364,35 @@ public partial class MainWindow : Window
             WindowState = WindowState.Normal;
             Activate();
             ShowPage("Settings");
-            ConsentHighlightText.Text = $"Your phone requested {kind}. Enable the checkbox below to allow it.";
+            ConsentHighlightText.Text = $"Your phone requested {kind}. Turn ON the highlighted switch below to allow it.";
             ConsentHighlightBanner.Visibility = Visibility.Visible;
             ConsentCardBorder.BorderThickness = new Thickness(1.5);
-            ConsentCardBorder.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(7, 190, 184));
+            ConsentCardBorder.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(191, 255, 0));
+
+            // Clear previous row highlights
+            var allRows = new[] { ClipSyncRowBorder, ScreenshotRowBorder, RecordingRowBorder, PreviewRowBorder, FileBrowseRowBorder };
+            foreach (var r in allRows)
+            {
+                r.BorderBrush = System.Windows.Media.Brushes.Transparent;
+                r.Background = System.Windows.Media.Brushes.Transparent;
+            }
+
+            var k = (kind ?? "").ToLowerInvariant();
+            System.Windows.Controls.Border? target = k switch
+            {
+                var s when s.Contains("clip") => ClipSyncRowBorder,
+                var s when s.Contains("shot") => ScreenshotRowBorder,
+                var s when s.Contains("rec") => RecordingRowBorder,
+                var s when s.Contains("prev") || s.Contains("mirror") => PreviewRowBorder,
+                var s when s.Contains("file") || s.Contains("browse") => FileBrowseRowBorder,
+                _ => null
+            };
+            if (target is not null)
+            {
+                target.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(191, 255, 0));
+                target.Background = new SolidColorBrush(System.Windows.Media.Color.FromArgb(32, 191, 255, 0));
+                target.BringIntoView();
+            }
         });
 
         CertFingerprintText.Text = _hostIdentity.CertificateSha256Base64Url;
@@ -1086,6 +1162,20 @@ public partial class MainWindow : Window
     }
 
     private void OnNavCameraClick(object sender, RoutedEventArgs e) => ShowPage("Camera");
+
+    private void OnVisitClipItemClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button { Tag: string url } &&
+            !string.IsNullOrWhiteSpace(url) &&
+            (url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)))
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            }
+            catch { }
+        }
+    }
 
     private void OnNavSettingsClick(object sender, RoutedEventArgs e) => ShowPage("Settings");
 
@@ -2372,6 +2462,7 @@ public partial class MainWindow : Window
 
     private async void OnWindowClosed(object? sender, EventArgs e)
     {
+        _extensionBridge.Stop();
         _clipboardTimer.Stop();
         _recTimer.Stop();
         _cursorOverlay.Close();

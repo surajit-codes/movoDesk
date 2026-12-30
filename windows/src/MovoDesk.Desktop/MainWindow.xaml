@@ -1442,6 +1442,7 @@
                                 <Border Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="12" Padding="14,10" Margin="0,0,0,8">
                                     <DockPanel LastChildFill="True">
                                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                                            <Button Content="Visit" Tag="{Binding FirstUrl}" Visibility="{Binding VisitVisibility}" ToolTip="Open link in browser" Style="{StaticResource GhostButton}" FontSize="11" Padding="10,5" Margin="0,0,6,0" Click="OnVisitClipItemClick" />
                                             <Button Content="Copy" Tag="{Binding Text}" Style="{StaticResource GhostButton}" FontSize="11" Padding="10,5" Margin="0,0,6,0" Click="OnCopyClipItemClick" />
                                             <Button Content="Send" Tag="{Binding Text}" Style="{StaticResource AccentButton}" FontSize="11" Padding="10,5" Click="OnSendClipItemClick" />
                                         </StackPanel>
@@ -1495,6 +1496,7 @@
                             </Border>
 
                             <!-- Clipboard Sync -->
+                            <Border x:Name="ClipSyncRowBorder" CornerRadius="12" Padding="8,6" Margin="-8,-6" BorderThickness="1.5" BorderBrush="Transparent">
                             <DockPanel LastChildFill="True">
                                 <CheckBox x:Name="AllowClipboardSyncCheckBox" DockPanel.Dock="Right" Style="{StaticResource ToggleSwitch}" Click="OnConsentToggled" />
                                 <StackPanel Orientation="Horizontal" Margin="0,0,16,0">
@@ -1515,10 +1517,12 @@
                                     </StackPanel>
                                 </StackPanel>
                             </DockPanel>
+                            </Border>
 
                             <Border Style="{StaticResource Divider}" />
 
                             <!-- Screenshot Capture -->
+                            <Border x:Name="ScreenshotRowBorder" CornerRadius="12" Padding="8,6" Margin="-8,-6" BorderThickness="1.5" BorderBrush="Transparent">
                             <DockPanel LastChildFill="True">
                                 <CheckBox x:Name="AllowScreenshotCheckBox" DockPanel.Dock="Right" Style="{StaticResource ToggleSwitch}" Click="OnConsentToggled" />
                                 <StackPanel Orientation="Horizontal" Margin="0,0,16,0">
@@ -1539,10 +1543,12 @@
                                     </StackPanel>
                                 </StackPanel>
                             </DockPanel>
+                            </Border>
 
                             <Border Style="{StaticResource Divider}" />
 
                             <!-- Screen Recording -->
+                            <Border x:Name="RecordingRowBorder" CornerRadius="12" Padding="8,6" Margin="-8,-6" BorderThickness="1.5" BorderBrush="Transparent">
                             <DockPanel LastChildFill="True">
                                 <CheckBox x:Name="AllowRecordingCheckBox" DockPanel.Dock="Right" Style="{StaticResource ToggleSwitch}" Click="OnConsentToggled" />
                                 <StackPanel Orientation="Horizontal" Margin="0,0,16,0">
@@ -1563,10 +1569,12 @@
                                     </StackPanel>
                                 </StackPanel>
                             </DockPanel>
+                            </Border>
 
                             <Border Style="{StaticResource Divider}" />
 
                             <!-- Live Screen Preview -->
+                            <Border x:Name="PreviewRowBorder" CornerRadius="12" Padding="8,6" Margin="-8,-6" BorderThickness="1.5" BorderBrush="Transparent">
                             <DockPanel LastChildFill="True">
                                 <CheckBox x:Name="AllowPreviewCheckBox" DockPanel.Dock="Right" Style="{StaticResource ToggleSwitch}" Click="OnConsentToggled" />
                                 <StackPanel Orientation="Horizontal" Margin="0,0,16,0">
@@ -1588,10 +1596,12 @@
                                     </StackPanel>
                                 </StackPanel>
                             </DockPanel>
+                            </Border>
 
                             <Border Style="{StaticResource Divider}" />
 
                             <!-- File Browsing & Stream -->
+                            <Border x:Name="FileBrowseRowBorder" CornerRadius="12" Padding="8,6" Margin="-8,-6" BorderThickness="1.5" BorderBrush="Transparent">
                             <DockPanel LastChildFill="True">
                                 <CheckBox x:Name="AllowFileBrowsingCheckBox" DockPanel.Dock="Right" Style="{StaticResource ToggleSwitch}" IsChecked="True" Click="OnConsentToggled" />
                                 <StackPanel Orientation="Horizontal" Margin="0,0,16,0">
@@ -1611,6 +1621,7 @@
                                     </StackPanel>
                                 </StackPanel>
                             </DockPanel>
+                            </Border>
                         </StackPanel>
                     </Border>
 

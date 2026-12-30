@@ -1,0 +1,80 @@
+{
+  "manifest_version": 3,
+  "name": "MovoDesk Companion",
+  "version": "1.2.5",
+  "description": "Send tabs, clean links, video timestamps, selections, markdown, and files to Android over local Wi-Fi — zero cloud.",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "MovoDesk — Send to Phone"
+  },
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "movodesk-companion@movodesk.pages.dev",
+      "strict_min_version": "109.0"
+    }
+  },
+  "permissions": [
+    "activeTab",
+    "tabs",
+    "contextMenus",
+    "scripting"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:47651/*"
+  ],
+  "commands": {
+    "send-current-tab": {
+      "suggested_key": {
+        "default": "Alt+Shift+S"
+      },
+      "description": "Send current tab URL to Android phone"
+    },
+    "send-youtube-time": {
+      "suggested_key": {
+        "default": "Alt+Shift+Y"
+      },
+      "description": "Send video at current timestamp"
+    },
+    "toggle-mute-tab": {
+      "suggested_key": {
+        "default": "Alt+Shift+M"
+      },
+      "description": "Mute or unmute the current tab"
+    },
+    "send-all-tabs": {
+      "suggested_key": {
+        "default": "Alt+Shift+A"
+      },
+      "description": "Send all open tab URLs to Android phone"
+    },
+    "send-selection": {
+      "description": "Send selected text to Android phone"
+    },
+    "send-markdown": {
+      "description": "Send current tab as Markdown link"
+    },
+    "toggle-pip": {
+      "description": "Toggle Picture-in-Picture for current video"
+    },
+    "play-pause-media": {
+      "description": "Play or pause video/audio on current tab"
+    },
+    "rewind-10s": {
+      "description": "Rewind current video/audio by 10 seconds"
+    },
+    "forward-10s": {
+      "description": "Skip forward current video/audio by 10 seconds"
+    },
+    "reload-tab": {
+      "description": "Reload the current tab"
+    }
+  }
+}

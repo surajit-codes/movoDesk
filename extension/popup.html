@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MovoDesk Companion</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="shell">
+    <header class="top">
+      <div class="brand">
+        <img src="icons/icon-48.png" alt="MovoDesk" class="logo" />
+        <div>
+          <div class="title">MovoDesk</div>
+          <div class="subtitle">Local Bridge • v1.2.5</div>
+        </div>
+      </div>
+      <div class="header-right">
+        <button id="cleanToggleBtn" class="icon-btn active" title="Clean URLs — strips tracking params (utm, fbclid, si)" aria-label="Clean URLs">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3v3" />
+            <path d="M18.5 5.5l-2 2" />
+            <path d="M5.5 5.5l2 2" />
+            <path d="M3 13l5-5 8 8-5 5z" />
+            <path d="M13 8l3-3 5 5-3 3" />
+          </svg>
+        </button>
+        <button id="themeBtn" class="icon-btn" title="Switch Theme: Auto / Dark / Light / Midnight" aria-label="Switch theme">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor" stroke="none" />
+          </svg>
+        </button>
+        <span id="statusBadge" class="badge offline" title="Desktop Bridge Connection (127.0.0.1:47651)">
+          <span class="dot"></span>
+          <span id="statusText">Checking...</span>
+        </span>
+      </div>
+    </header>
+
+    <button id="sendTabBtn" class="btn primary" title="Send current tab URL to phone (Alt+Shift+S)">
+      Send Current Tab to Phone
+    </button>
+
+    <div id="videoCard" class="video-card hidden">
+      <div class="yt-row">
+        <button id="sendYtBtn" class="btn secondary" title="Send video at current time (Alt+Shift+Y)">Video @ 00:00</button>
+        <button id="back10Btn" class="btn ghost media-mini" title="Rewind 10s">−10s</button>
+        <button id="fwd10Btn" class="btn ghost media-mini" title="Forward 10s">+10s</button>
+        <button id="pipBtn" class="btn ghost media-mini" title="Toggle Picture-in-Picture">PiP</button>
+      </div>
+      <div class="speed-row">
+        <span class="speed-label">Speed</span>
+        <button class="speed-btn" data-speed="0.5" title="Set playback speed to 0.5×">0.5×</button>
+        <button class="speed-btn active" data-speed="1" title="Set playback speed to 1×">1×</button>
+        <button class="speed-btn" data-speed="1.5" title="Set playback speed to 1.5×">1.5×</button>
+        <button class="speed-btn" data-speed="2" title="Set playback speed to 2×">2×</button>
+      </div>
+    </div>
+
+    <div class="grid">
+      <button id="sendAllBtn" class="btn ghost" title="Send all open tab URLs (Alt+Shift+A)">Send All Tabs</button>
+      <button id="copyAllBtn" class="btn ghost" title="Copy all open tab links to clipboard">Copy All Links</button>
+    </div>
+
+    <div class="grid">
+      <button id="sendSelBtn" class="btn ghost" title="Send highlighted text from page">Send Selection</button>
+      <button id="mdBtn" class="btn ghost" title="Send current tab as [Title](URL)">Send Markdown</button>
+    </div>
+
+    <div class="grid">
+      <button id="qrBtn" class="btn ghost" title="Show scannable QR code for current tab">Show Tab QR</button>
+      <button id="reloadTabBtn" class="btn ghost" title="Reload current tab">Reload Tab</button>
+    </div>
+
+    <div class="grid">
+      <button id="muteTabBtn" class="btn ghost" title="Mute / Unmute current tab (Alt+Shift+M)">Mute Tab</button>
+      <button id="playPauseBtn" class="btn ghost" title="Play / Pause video or audio">Play / Pause</button>
+    </div>
+
+    <div id="qrBox" class="qr-box hidden">
+      <img id="qrImg" alt="Tab QR Code" />
+      <p class="hint">Scan with your Android camera or MovoDesk</p>
+    </div>
+
+    <div class="composer">
+      <textarea id="clipInput" rows="2" placeholder="Paste text or link... (Enter to send, Shift+Enter newline)"></textarea>
+      <button id="sendClipBtn" class="btn primary small" title="Send text above to phone clipboard">Send Text</button>
+    </div>
+
+    <div id="toast" class="toast hidden"></div>
+
+    <footer class="foot">
+      <span>Zero cloud • 127.0.0.1 only</span>
+      <div class="foot-links">
+        <span id="themeLabel" class="theme-tag">Auto</span>
+        <a href="#" id="shortcutsLink" title="Customize global shortcuts (works with popup closed)">Shortcuts</a>
+        <a href="https://movodesk.pages.dev/docs#browser-extension" target="_blank" rel="noreferrer" title="Open setup & shortcuts docs">Docs</a>
+      </div>
+    </footer>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

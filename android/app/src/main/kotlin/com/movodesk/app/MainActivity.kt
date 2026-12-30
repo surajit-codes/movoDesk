@@ -297,8 +297,16 @@ class MainActivity : ComponentActivity() {
                         MovoDeskService.pendingClipboardTextSender = { text ->
                             svc.sessionClient.sendClipboardText(text)
                         }
+                        MovoDeskService.pendingDwellThresholdUpdater = { ms ->
+                            svc.setDwellThresholdMs(ms)
+                        }
+                        svc.setDwellThresholdMs(prefs.getLong("dwell_ms", 800L))
                         svc.sessionClient.onRemoteClipboardText = { text ->
                             ClipboardHistoryStore.recordDeskCopy(text)
+                            svc.showReceivedLinksNotification(text)
+                        }
+                        svc.sessionClient.onHostFileReceived = { fileName, sizeBytes ->
+                            svc.showFileReceivedNotification(fileName, sizeBytes)
                         }
                         svc.onAirMouseStoppedByOverlay = {
                             android.os.Handler(android.os.Looper.getMainLooper()).post {
@@ -1954,10 +1962,27 @@ private fun SettingsConnectScreen(
     var localError by remember { mutableStateOf<String?>(null) }
     var pairTargetEndpoint by remember { mutableStateOf<String?>(null) }
 
+    val settingsScrollState = rememberScrollState()
+    var savedMainScroll by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    var openSection by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(openSection) {
+        if (openSection != null) {
+            settingsScrollState.scrollTo(0)
+        } else {
+            settingsScrollState.scrollTo(savedMainScroll)
+        }
+    }
+    LaunchedEffect(airMouseEnabled) {
+        if (!airMouseEnabled && dwellToClickEnabled) {
+            onToggleDwellToClick(false)
+        } else if (airMouseEnabled && !dwellToClickEnabled) {
+            onToggleDwellToClick(true)
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(settingsScrollState)
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -2046,8 +2071,52 @@ private fun SettingsConnectScreen(
             }
         }
 
-        // Send Photos / Videos / Files, Mirror & Mic (Modern Icon Cards)
+        androidx.activity.compose.BackHandler(enabled = openSection != null) {
+            openSection = null
+        }
+
+        val pageTitle = when (openSection) {
+            "appearance" -> "Appearance & Themes"
+            "access" -> "PC Remote Access"
+            "air" -> "Air Mouse & Bubble"
+            "pointer" -> "Pointer, DPI & Cursor"
+            "connection" -> "Devices & Transport"
+            "game" -> "Game Features & Labs"
+            "privacy" -> "Privacy & Security"
+            "about" -> "About, Updates & Reset"
+            else -> null
+        }
+
+        if (pageTitle != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    onClick = { openSection = null },
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.size(38.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(RemoteIcons.Back, contentDescription = "Back", modifier = Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurface)
+                    }
+                }
+                Text(
+                    pageTitle,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+            }
+        }
+
+        // Send Photos / Videos / Files, Mirror & Mic (Modern Icon Cards — shown on main Settings screen only)
         val settingsCtx = androidx.compose.ui.platform.LocalContext.current
+        if (openSection == null) {
         SettingsCard("FILES, MIRROR & MIC") {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Surface(
@@ -2317,6 +2386,79 @@ private fun SettingsConnectScreen(
             }
         }
 
+        }
+
+        if (openSection == null) {
+            SettingsMenuGroup("PREFERENCES") {
+                SettingsMenuRow(
+                    title = "Appearance & Themes",
+                    subtitle = themeName,
+                    icon = ActionIcons.CursorSystem,
+                    badgeColor = androidx.compose.ui.graphics.Color(0xFF3B82F6),
+                    onClick = { savedMainScroll = settingsScrollState.value; openSection = "appearance" }
+                )
+                SettingsMenuDivider()
+                SettingsMenuRow(
+                    title = "PC Remote Access",
+                    subtitle = "Clipboard, screenshots, mirror & file browse",
+                    icon = ActionIcons.Desktop,
+                    badgeColor = androidx.compose.ui.graphics.Color(0xFF8B5CF6),
+                    onClick = { savedMainScroll = settingsScrollState.value; openSection = "access" }
+                )
+                SettingsMenuDivider()
+                SettingsMenuRow(
+                    title = "Air Mouse & Floating Bubble",
+                    subtitle = (if (airMouseEnabled) "Air Mouse ON • " else "Air Mouse OFF • ") + "Bubble, volume & dwell",
+                    icon = ActionIcons.CursorAero,
+                    badgeColor = androidx.compose.ui.graphics.Color(0xFF14B8A6),
+                    onClick = { savedMainScroll = settingsScrollState.value; openSection = "air" }
+                )
+                SettingsMenuDivider()
+                SettingsMenuRow(
+                    title = "Pointer, DPI & Cursor",
+                    subtitle = "Sensitivity presets & cursor overlay style",
+                    icon = ActionIcons.CursorDot,
+                    badgeColor = androidx.compose.ui.graphics.Color(0xFFF59E0B),
+                    onClick = { savedMainScroll = settingsScrollState.value; openSection = "pointer" }
+                )
+            }
+            SettingsMenuGroup("CONNECTION") {
+                SettingsMenuRow(
+                    title = "Devices & Transport",
+                    subtitle = "Nearby PCs, paired hosts, Wi-Fi / BLE / BT HID",
+                    icon = ActionIcons.Reconnect,
+                    badgeColor = androidx.compose.ui.graphics.Color(0xFF10B981),
+                    onClick = { savedMainScroll = settingsScrollState.value; openSection = "connection" }
+                )
+            }
+            SettingsMenuGroup("GENERAL") {
+                SettingsMenuRow(
+                    title = "Game Features & Labs",
+                    subtitle = "Gamepad options & upcoming features",
+                    icon = ActionIcons.Media,
+                    badgeColor = androidx.compose.ui.graphics.Color(0xFFEC4899),
+                    onClick = { savedMainScroll = settingsScrollState.value; openSection = "game" }
+                )
+                SettingsMenuDivider()
+                SettingsMenuRow(
+                    title = "Privacy & Security",
+                    subtitle = "Local-only TLS encryption & permissions",
+                    icon = ActionIcons.Shield,
+                    badgeColor = androidx.compose.ui.graphics.Color(0xFF6366F1),
+                    onClick = { savedMainScroll = settingsScrollState.value; openSection = "privacy" }
+                )
+                SettingsMenuDivider()
+                SettingsMenuRow(
+                    title = "About, Updates & Reset",
+                    subtitle = "Check for updates, website & restore defaults",
+                    icon = ActionIcons.ArrowUp,
+                    badgeColor = androidx.compose.ui.graphics.Color(0xFF64748B),
+                    onClick = { savedMainScroll = settingsScrollState.value; openSection = "about" }
+                )
+            }
+        }
+
+        if (openSection == "appearance") {
         // Visual Themes Selector (Directly below Files, Mirror & Mic)
         SettingsCard("APPEARANCE & THEMES") {
             val themeSwatches = listOf(
@@ -2376,6 +2518,8 @@ private fun SettingsConnectScreen(
             }
         }
 
+        }
+        if (openSection == "access") {
         // PC Remote Access Controls (directly below Appearance & Themes)
         val pcPermPrefs = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("movodesk_prefs", android.content.Context.MODE_PRIVATE)
         var pcClipSync by remember { mutableStateOf(pcPermPrefs.getBoolean("pc_perm_clip", true)) }
@@ -2428,6 +2572,8 @@ private fun SettingsConnectScreen(
         }
 
         // Nearby PCs (mDNS)
+        }
+        if (openSection == "connection") {
         SettingsCard("NEARBY PCS (mDNS)") {
             if (discovered.isEmpty()) {
                 Text("Scanning local Wi-Fi for MovoDesk hosts...", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -2578,6 +2724,8 @@ private fun SettingsConnectScreen(
         }
 
         // DPI & Smoothing Presets
+        }
+        if (openSection == "pointer") {
         SettingsCard("DPI & SMOOTHING PRESETS") {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 FilterChip(selected = profileName == "Presentation", onClick = { onSelectProfile("Presentation", 1.0f, 680f, 0.25f) }, label = { Text("Presentation", fontSize = 11.sp) })
@@ -2648,12 +2796,42 @@ private fun SettingsConnectScreen(
             }
         }
 
+        }
+        if (openSection == "air") {
+        SettingsCard("AIR MOUSE POWER") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        if (airMouseEnabled) "Air Mouse is ON" else "Air Mouse is OFF",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (airMouseEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        if (airMouseEnabled) "Moving your phone steers the cursor" else "Turn ON to use mid-air cursor control",
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(checked = airMouseEnabled, onCheckedChange = onToggleAirMouse)
+            }
+        }
         // Background Air Mouse Clicking
         SettingsCard("BACKGROUND AIR MOUSE CLICKING") {
             ToggleRow("Volume Keys = Left / Right Click", volumeClickEnabled, onToggleVolumeClick, ActionIcons.Mic, androidx.compose.ui.graphics.Color(0xFF60A5FA))
             val overlayCtx = LocalContext.current
             val overlayAllowedNow = android.provider.Settings.canDrawOverlays(overlayCtx)
             ToggleRow("Floating Glass Click Bubble (Overlay)", floatingBubbleEnabled, onToggleFloatingBubble, ActionIcons.CursorAero, androidx.compose.ui.graphics.Color(0xFF2DD4BF))
+            Text(
+                "Bubble gestures: Single Tap = Left Click • Double Tap = Right Click • Long Press = Drag Hold • Drag = Move • Two-Finger Pinch = Resize (38–160dp). Syncs live with app theme.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(bottom = 6.dp)
+            )
             if (!overlayAllowedNow) {
                 Button(
                     onClick = { openOverlaySettings(overlayCtx) },
@@ -2663,7 +2841,69 @@ private fun SettingsConnectScreen(
                     Text("Turn On Overlay (OFF — tap to enable)")
                 }
             }
-            ToggleRow("Dwell-to-Click (~0.95s hold)", dwellToClickEnabled, onToggleDwellToClick, ActionIcons.CursorDot, androidx.compose.ui.graphics.Color(0xFFC084FC))
+            val dwellCtx = LocalContext.current
+            val dwellPrefs = remember { dwellCtx.getSharedPreferences("movodesk_ui_prefs", Context.MODE_PRIVATE) }
+            var dwellSec by remember { mutableStateOf((dwellPrefs.getLong("dwell_ms", 800L) / 1000f).coerceIn(0.30f, 2.0f)) }
+            ToggleRow(
+                label = "Dwell-to-Click (${String.format("%.2f", dwellSec)}s hold)",
+                checked = airMouseEnabled && dwellToClickEnabled,
+                onCheckedChange = { enable ->
+                    if (airMouseEnabled) {
+                        onToggleDwellToClick(enable)
+                    } else {
+                        android.widget.Toast.makeText(dwellCtx, "Turn Air Mouse ON first", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                },
+                icon = ActionIcons.CursorDot,
+                tint = androidx.compose.ui.graphics.Color(0xFFC084FC)
+            )
+            if (!airMouseEnabled) {
+                Text(
+                    "Caution: Turn Air Mouse ON above to use Dwell-to-Click (auto-disabled when Air Mouse is OFF).",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = androidx.compose.ui.graphics.Color(0xFFFBBF24)
+                )
+            }
+            Slider(
+                value = dwellSec,
+                onValueChange = { v ->
+                    dwellSec = (Math.round(v * 20f) / 20f).coerceIn(0.30f, 2.0f)
+                },
+                onValueChangeFinished = {
+                    val ms = (dwellSec * 1000f).toLong().coerceIn(300L, 2000L)
+                    dwellPrefs.edit().putLong("dwell_ms", ms).apply()
+                    MovoDeskService.pendingDwellThresholdUpdater?.invoke(ms)
+                },
+                valueRange = 0.30f..2.0f,
+                enabled = airMouseEnabled
+            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(0.5f, 0.8f, 1.2f, 1.5f).forEach { preset ->
+                    val selected = kotlin.math.abs(dwellSec - preset) < 0.05f
+                    Surface(
+                        onClick = {
+                            if (airMouseEnabled) {
+                                dwellSec = preset
+                                val ms = (preset * 1000f).toLong()
+                                dwellPrefs.edit().putLong("dwell_ms", ms).apply()
+                                MovoDeskService.pendingDwellThresholdUpdater?.invoke(ms)
+                            }
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (selected && airMouseEnabled) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 7.dp)) {
+                            Text(
+                                "${preset}s",
+                                fontSize = 11.5.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected && airMouseEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
             val ctx = LocalContext.current
             OutlinedButton(
                 modifier = Modifier.fillMaxWidth(),
@@ -2688,6 +2928,8 @@ private fun SettingsConnectScreen(
         }
 
         // Game Features (separate section)
+        }
+        if (openSection == "game") {
         SettingsCard("GAME FEATURES") {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(
@@ -2734,6 +2976,8 @@ private fun SettingsConnectScreen(
         }
 
         // Privacy & Security (clean concise icon rows)
+        }
+        if (openSection == "privacy") {
         SettingsCard("PRIVACY & SECURITY") {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(
@@ -2772,6 +3016,8 @@ private fun SettingsConnectScreen(
             }
         }
 
+        }
+        if (openSection == "about") {
         // About & Updates (GitHub Releases + Obtainium)
         val updateCtx = androidx.compose.ui.platform.LocalContext.current
         val updateScope = androidx.compose.runtime.rememberCoroutineScope()
@@ -2898,6 +3144,8 @@ private fun SettingsConnectScreen(
             }
         }
 
+        }
+
         if (showRestoreConfirm) {
             AlertDialog(
                 onDismissRequest = { showRestoreConfirm = false },
@@ -2963,6 +3211,73 @@ private fun SettingsConnectScreen(
             }
         )
     }
+}
+
+@Composable
+private fun SettingsMenuGroup(title: String, content: @Composable () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+        Text(
+            title,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 10.dp, top = 4.dp)
+        )
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 2.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsMenuRow(
+    title: String,
+    subtitle: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    badgeColor: androidx.compose.ui.graphics.Color,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(badgeColor),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = null, tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(18.dp))
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+            Text(subtitle, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+        }
+        Text("›", fontSize = 20.sp, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
+    }
+}
+
+@Composable
+private fun SettingsMenuDivider() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 64.dp, end = 16.dp)
+            .height(0.7.dp)
+            .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.18f))
+    )
 }
 
 @Composable

@@ -87,6 +87,7 @@ class MovoDeskSessionClient(
     val pcFiles: StateFlow<PcFilesListing> = _pcFiles.asStateFlow()
 
     var onRemoteClipboardText: ((String) -> Unit)? = null
+    var onHostFileReceived: ((String, Long) -> Unit)? = null
     var onRemoteClipboardImagePng: ((ByteArray) -> Unit)? = null
     var onCameraCommand: ((command: String, lens: String, resolution: String, fps: Int) -> Unit)? = null
     var onPhoneStorageCommand: ((command: String) -> Unit)? = null
@@ -422,6 +423,7 @@ class MovoDeskSessionClient(
                         fileTransferStatus = "Saved $safeName to Downloads/MovoDesk",
                         uploadProgress = null
                     )
+                    onHostFileReceived?.invoke(safeName, expectedSize)
                 }
             } catch (ex: Exception) {
                 _snapshot.value = _snapshot.value.copy(

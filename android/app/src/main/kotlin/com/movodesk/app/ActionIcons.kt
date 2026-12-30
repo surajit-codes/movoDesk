@@ -297,4 +297,19 @@ object ActionIcons {
             }
         )
     }
+
+    val ExternalLink: ImageVector by lazy {
+        duotoneIcon(
+            "ExternalLink",
+            fillBlock = {
+                moveTo(5f, 8f); lineTo(16f, 8f); lineTo(16f, 19f); lineTo(5f, 19f); close()
+            },
+            strokeWidth = 2.2f,
+            strokeBlock = {
+                moveTo(14f, 4f); lineTo(20f, 4f); lineTo(20f, 10f)
+                moveTo(20f, 4f); lineTo(10f, 14f)
+                moveTo(11f, 6f); lineTo(6f, 6f); quadTo(4.5f, 6f, 4.5f, 7.5f); lineTo(4.5f, 18f); quadTo(4.5f, 19.5f, 6f, 19.5f); lineTo(16.5f, 19.5f); quadTo(18f, 19.5f, 18f, 18f); lineTo(18f, 13f)
+            }
+        )
+    }
 }

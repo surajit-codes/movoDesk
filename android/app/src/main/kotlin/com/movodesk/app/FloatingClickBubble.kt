@@ -2,10 +2,12 @@ package com.movodesk.app
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.SharedPreferences
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -43,9 +45,15 @@ class FloatingClickBubble(
     private val handler = Handler(Looper.getMainLooper())
     private var rootView: View? = null
     private var dragLocked = false
-    private var bubbleSizeDp: Float = prefs.getFloat("bubble_size_dp", 62f).coerceIn(44f, 116f)
+    private var bubbleSizeDp: Float = prefs.getFloat("bubble_size_dp", 64f).coerceIn(38f, 160f)
     private var lastX: Int = -1
     private var lastY: Int = -1
+    private var onThemeChangedRef: (() -> Unit)? = null
+    private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == "theme_name") {
+            handler.post { onThemeChangedRef?.invoke() }
+        }
+    }
 
     val isShowing: Boolean
         get() = rootView != null
@@ -86,60 +94,67 @@ class FloatingClickBubble(
         data class BubbleTheme(
             val idleBg: String,
             val idleStroke: String,
+            val idleHalo: String,
             val idleText: String,
             val accentBg: String,
             val accentStroke: String,
+            val accentHalo: String,
             val accentText: String
         )
-        // Theme-matched colors (matches Volt Dark, Paper Volt, Coral Slate, Glass Teal, Glass Light, Obsidian)
-        val theme = when (prefs.getString("theme_name", "Volt Dark") ?: "Volt Dark") {
-            "Paper Volt" -> BubbleTheme("#E8FFFFFF", "#554D7C0F", "#0A0A0B", "#4D7C0F", "#65A30D", "#FFFFFF")
-            "Glass Light" -> BubbleTheme("#E8FFFFFF", "#5507BEB8", "#0F172A", "#059690", "#07BEB8", "#FFFFFF")
-            "Coral Slate" -> BubbleTheme("#E623262E", "#77FFA69E", "#FAF3DD", "#FFA69E", "#FFC4BF", "#23262E")
-            "Glass Teal" -> BubbleTheme("#E6071314", "#7707BEB8", "#E6FFFC", "#07BEB8", "#68D8D6", "#041213")
-            "Obsidian" -> BubbleTheme("#E6090B0E", "#7738BDF8", "#F1F5F9", "#38BDF8", "#7DD3FC", "#061522")
-            else -> BubbleTheme("#E80A0A0B", "#99BFFF00", "#FFFFFF", "#BFFF00", "#D9FF66", "#050505") // Volt Dark
+        // Theme-matched colors (live updates automatically whenever theme_name changes!)
+        fun currentTheme(): BubbleTheme = when (prefs.getString("theme_name", "Volt Dark") ?: "Volt Dark") {
+            "Paper Volt" -> BubbleTheme("#F2FFFFFF", "#CC4D7C0F", "#334D7C0F", "#0A0A0B", "#4D7C0F", "#65A30D", "#554D7C0F", "#FFFFFF")
+            "Glass Light" -> BubbleTheme("#F2FFFFFF", "#CC059690", "#3307BEB8", "#0F172A", "#059690", "#07BEB8", "#5507BEB8", "#FFFFFF")
+            "Coral Slate" -> BubbleTheme("#EE23262E", "#DDFFA69E", "#44FFA69E", "#FAF3DD", "#FFA69E", "#FFD6D2", "#66FFA69E", "#23262E")
+            "Glass Teal" -> BubbleTheme("#EE071314", "#DD07BEB8", "#4407BEB8", "#E6FFFC", "#07BEB8", "#68D8D6", "#6607BEB8", "#041213")
+            "Obsidian" -> BubbleTheme("#EE090B0E", "#DD38BDF8", "#4438BDF8", "#F1F5F9", "#38BDF8", "#7DD3FC", "#6638BDF8", "#061522")
+            else -> BubbleTheme("#EE0A0A0B", "#EEBFFF00", "#40BFFF00", "#BFFF00", "#BFFF00", "#E8FF99", "#66BFFF00", "#050505") // Volt Dark
         }
-        val idleBg = theme.idleBg
-        val idleStroke = theme.idleStroke
-        val idleText = theme.idleText
-        val accentBg = theme.accentBg
-        val accentStroke = theme.accentStroke
-        val accentText = theme.accentText
 
         var sizePx = dp(bubbleSizeDp.toInt())
         val container = FrameLayout(context).apply {
             layoutParams = FrameLayout.LayoutParams(sizePx, sizePx)
-            elevation = dp(14).toFloat()
+            elevation = dp(16).toFloat()
         }
 
         val label = TextView(context).apply {
             text = "●"
-            textSize = (bubbleSizeDp * 0.29f).coerceIn(14f, 30f)
+            textSize = (bubbleSizeDp * 0.28f).coerceIn(12f, 40f)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             gravity = Gravity.CENTER
-            setTextColor(Color.parseColor(idleText))
             layoutParams = FrameLayout.LayoutParams(sizePx, sizePx)
         }
         container.addView(label)
 
         fun applyVisual(locked: Boolean, flashLabel: String? = null) {
-            container.background = GradientDrawable().apply {
+            val t = currentTheme()
+            val halo = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor(if (locked) accentBg else idleBg))
-                setStroke(dp(2).coerceAtLeast(2), Color.parseColor(if (locked) accentStroke else idleStroke))
+                setColor(Color.parseColor(if (locked) t.accentHalo else t.idleHalo))
             }
-            label.setTextColor(Color.parseColor(if (locked) accentText else idleText))
+            val core = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor(if (locked) t.accentBg else t.idleBg))
+                setStroke(dp(2).coerceAtLeast(3), Color.parseColor(if (locked) t.accentStroke else t.idleStroke))
+            }
+            val inset = dp(4)
+            container.background = LayerDrawable(arrayOf(halo, core)).apply {
+                setLayerInset(1, inset, inset, inset, inset)
+            }
+            label.setTextColor(Color.parseColor(if (locked) t.accentText else t.idleText))
             label.text = flashLabel ?: if (locked) "HOLD" else "●"
             label.textSize = if (locked || (flashLabel != null && flashLabel.length > 1)) {
-                (bubbleSizeDp * 0.18f).coerceIn(9f, 16f)
+                (bubbleSizeDp * 0.17f).coerceIn(9f, 22f)
             } else {
-                (bubbleSizeDp * 0.29f).coerceIn(14f, 30f)
+                (bubbleSizeDp * 0.27f).coerceIn(12f, 38f)
             }
         }
 
+        onThemeChangedRef = { if (rootView != null) applyVisual(dragLocked) }
+        prefs.registerOnSharedPreferenceChangeListener(prefListener)
+
         fun applySize(newSizeDp: Float) {
-            bubbleSizeDp = newSizeDp.coerceIn(44f, 116f)
+            bubbleSizeDp = newSizeDp.coerceIn(38f, 160f)
             sizePx = dp(bubbleSizeDp.toInt())
             label.layoutParams = FrameLayout.LayoutParams(sizePx, sizePx)
             params.width = sizePx
@@ -247,7 +262,7 @@ class FloatingClickBubble(
                     v.animate().scaleX(1f).scaleY(1f).setDuration(100).start()
                     if (!isDragging && !longPressFired && event.actionMasked == MotionEvent.ACTION_UP) {
                         val now = System.currentTimeMillis()
-                        if (now - lastTapTime < 280L) {
+                        if (now - lastTapTime < 220L) {
                             // Double tap -> Right Click
                             pendingSingleTap?.let { handler.removeCallbacks(it) }
                             pendingSingleTap = null
@@ -256,7 +271,7 @@ class FloatingClickBubble(
                             onRightClick()
                             pulseLabel("R")
                         } else {
-                            // Wait briefly to distinguish single tap vs double tap
+                            // Short window for snappier Left Click vs Double-Tap Right Click
                             lastTapTime = now
                             val single = Runnable {
                                 pendingSingleTap = null
@@ -265,7 +280,7 @@ class FloatingClickBubble(
                                 pulseLabel("L")
                             }
                             pendingSingleTap = single
-                            handler.postDelayed(single, 260L)
+                            handler.postDelayed(single, 190L)
                         }
                     }
                     true
@@ -283,6 +298,8 @@ class FloatingClickBubble(
     }
 
     fun hide() {
+        onThemeChangedRef = null
+        try { prefs.unregisterOnSharedPreferenceChangeListener(prefListener) } catch (_: Exception) {}
         handler.removeCallbacksAndMessages(null)
         val view = rootView ?: return
         rootView = null

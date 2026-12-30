@@ -3,6 +3,8 @@ package com.movodesk.app
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.text.format.DateUtils
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -295,6 +297,37 @@ fun ClipboardHistoryScreen(
                                     Text(item.text, fontSize = 13.5.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, color = cs.onSurface)
                                     Spacer(Modifier.height(3.dp))
                                     Text(DateUtils.getRelativeTimeSpanString(item.timestampMs).toString(), fontSize = 10.5.sp, color = cs.onSurfaceVariant)
+                                }
+                                val firstUrl = remember(item.text) {
+                                    Regex("""https?://[^\s<>"{}|\\^`\[\]]+""", RegexOption.IGNORE_CASE)
+                                        .find(item.text)?.value?.trimEnd('.', ',', ')', ';')
+                                }
+                                if (firstUrl != null) {
+                                    Box(
+                                        modifier = Modifier.size(32.dp).clip(CircleShape).background(secondary.copy(alpha = 0.16f)).clickable {
+                                            runCatching {
+                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(firstUrl)).apply {
+                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                })
+                                            }.onFailure {
+                                                Toast.makeText(context, "Could not open link", Toast.LENGTH_SHORT).show()
+                                            }
+                                        },
+                                        contentAlignment = Alignment.Center
+                                    ) { Icon(ActionIcons.ExternalLink, contentDescription = "Visit on phone", tint = secondary, modifier = Modifier.size(15.dp)) }
+                                    Spacer(Modifier.width(6.dp))
+                                    Box(
+                                        modifier = Modifier.size(32.dp).clip(CircleShape).background(primary.copy(alpha = 0.16f)).clickable {
+                                            if (!isConnected) {
+                                                Toast.makeText(context, "Not connected to PC", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                val ok = onSendTextToDesk("open_url:$firstUrl")
+                                                Toast.makeText(context, if (ok) "Opening on PC browser..." else "Not connected to PC", Toast.LENGTH_SHORT).show()
+                                            }
+                                        },
+                                        contentAlignment = Alignment.Center
+                                    ) { Icon(ActionIcons.Desktop, contentDescription = "Open on PC", tint = primary, modifier = Modifier.size(15.dp)) }
+                                    Spacer(Modifier.width(6.dp))
                                 }
                                 Box(
                                     modifier = Modifier.size(32.dp).clip(CircleShape).background(primary.copy(alpha = 0.14f)).clickable {
