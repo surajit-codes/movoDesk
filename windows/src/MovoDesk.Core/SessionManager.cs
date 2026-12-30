@@ -308,6 +308,7 @@ public sealed class SessionManager
                         switch (key)
                         {
                             case "clipboardSync": CaptureConsent.AllowClipboardSync = val; break;
+                            case "autoOpenLinks": CaptureConsent.AllowAutoOpenLinks = val; break;
                             case "screenshot": CaptureConsent.AllowScreenshotCapture = val; break;
                             case "recording": CaptureConsent.AllowScreenRecording = val; break;
                             case "preview": CaptureConsent.AllowScreenPreview = val; break;
@@ -1277,7 +1278,7 @@ public sealed class SessionManager
                         break;
                     }
                     long startTick = Environment.TickCount64;
-                    byte[]? jpeg = _captureService.CapturePreviewJpeg(maxWidth: 1024, quality: 54);
+                    byte[]? jpeg = _captureService.CapturePreviewJpeg(maxWidth: 1280, quality: 78);
                     if (jpeg is { Length: > 0 })
                     {
                         byte[] frame = new byte[1 + jpeg.Length];

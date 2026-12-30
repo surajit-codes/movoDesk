@@ -93,6 +93,7 @@ class MovoDeskSessionClient(
     var onPhoneStorageCommand: ((command: String) -> Unit)? = null
     var onClipboardAck: ((String) -> Unit)? = null
     var onClipboardResult: ((com.movodesk.domain.ClipboardResult) -> Unit)? = null
+    var onCursorStyleChanged: ((String) -> Unit)? = null
     private var pendingClipboardPng: ByteArray? = null
     @Volatile
     private var pendingPasteAfterAck: Boolean = false
@@ -968,6 +969,12 @@ class MovoDeskSessionClient(
                 val key = env.payload["key"]?.jsonPrimitive?.content ?: return
                 val value = env.payload["value"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() ?: return
                 onSettingsSync?.invoke(key, value)
+            }
+            "session.cursor_style" -> {
+                val style = env.payload["style"]?.jsonPrimitive?.content?.lowercase() ?: return
+                if (style in setOf("system", "aero", "crosshair", "dot")) {
+                    onCursorStyleChanged?.invoke(style)
+                }
             }
             "clipboard.text" -> {
                 val text = env.payload["text"]?.jsonPrimitive?.content ?: return

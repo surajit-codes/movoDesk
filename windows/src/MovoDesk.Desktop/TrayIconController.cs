@@ -52,6 +52,17 @@ internal sealed class TrayIconController : IDisposable
         _notifyIcon.Text = status.Length > 63 ? status[..63] : status;
     }
 
+    public void ShowNotification(string title, string message)
+    {
+        try
+        {
+            string t = string.IsNullOrWhiteSpace(title) ? "MovoDesk" : title;
+            string m = string.IsNullOrWhiteSpace(message) ? "Done" : (message.Length > 180 ? message[..177] + "..." : message);
+            _notifyIcon.ShowBalloonTip(3500, t, m, ToolTipIcon.Info);
+        }
+        catch { }
+    }
+
     public void Dispose()
     {
         _notifyIcon.Visible = false;

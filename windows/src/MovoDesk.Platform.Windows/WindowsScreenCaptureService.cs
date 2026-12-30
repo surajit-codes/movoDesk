@@ -1,5 +1,6 @@
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using MovoDesk.Core;
 
@@ -162,7 +163,7 @@ public sealed class WindowsScreenCaptureService : IScreenCaptureService, IDispos
     private static readonly ImageCodecInfo? CachedJpegCodec =
         ImageCodecInfo.GetImageEncoders().FirstOrDefault(c => c.FormatID == ImageFormat.Jpeg.Guid);
 
-    public byte[]? CapturePreviewJpeg(int maxWidth = 1024, long quality = 55)
+    public byte[]? CapturePreviewJpeg(int maxWidth = 1280, long quality = 78)
     {
         try
         {
@@ -176,7 +177,7 @@ public sealed class WindowsScreenCaptureService : IScreenCaptureService, IDispos
             using (var g = Graphics.FromImage(resized))
             {
                 g.CompositingQuality = System.Drawing.Drawing2D.CompositingQuality.HighSpeed;
-                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Low;
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
                 g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighSpeed;
                 g.DrawImage(full, 0, 0, targetW, targetH);
             }
@@ -187,8 +188,8 @@ public sealed class WindowsScreenCaptureService : IScreenCaptureService, IDispos
             }
 
             using var encoderParams = new EncoderParameters(1);
-            encoderParams.Param[0] = new EncoderParameter(Encoder.Quality, Math.Clamp(quality, 30L, 90L));
-            using var ms = new MemoryStream(65536);
+            encoderParams.Param[0] = new EncoderParameter(Encoder.Quality, Math.Clamp(quality, 30L, 92L));
+            using var ms = new MemoryStream(131072);
             resized.Save(ms, CachedJpegCodec, encoderParams);
             return ms.ToArray();
         }
@@ -198,12 +199,87 @@ public sealed class WindowsScreenCaptureService : IScreenCaptureService, IDispos
         }
     }
 
+    private const int CURSOR_SHOWING = 0x00000001;
+    private const int DI_NORMAL = 0x0003;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT { public int X; public int Y; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CURSORINFO
+    {
+        public int cbSize;
+        public int flags;
+        public IntPtr hCursor;
+        public POINT ptScreenPos;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetCursorInfo(ref CURSORINFO pci);
+
+    [DllImport("user32.dll")]
+    private static extern bool DrawIconEx(IntPtr hdc, int xLeft, int yTop, IntPtr hIcon, int cxWidth, int cyWidth, int istepIfAniCur, IntPtr hbrFlickerFreeDraw, int diFlags);
+
     private static Bitmap CapturePrimaryScreenBitmap()
     {
         Rectangle bounds = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1280, 720);
         var bmp = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppArgb);
         using var g = Graphics.FromImage(bmp);
-        g.CopyFromScreen(bounds.Location, Point.Empty, bounds.Size);
+        // Try CaptureBlt first for layered overlays; fall back to standard SourceCopy if driver rejects it
+        try
+        {
+            g.CopyFromScreen(
+                bounds.Location,
+                Point.Empty,
+                bounds.Size,
+                CopyPixelOperation.SourceCopy | CopyPixelOperation.CaptureBlt);
+        }
+        catch
+        {
+            g.CopyFromScreen(bounds.Location, Point.Empty, bounds.Size);
+        }
+
+        // Always composite the live Windows mouse cursor onto the mirrored frame
+        try
+        {
+            var ci = new CURSORINFO { cbSize = Marshal.SizeOf<CURSORINFO>() };
+            if (GetCursorInfo(ref ci) && (ci.flags & CURSOR_SHOWING) != 0)
+            {
+                int cx = ci.ptScreenPos.X - bounds.Left;
+                int cy = ci.ptScreenPos.Y - bounds.Top;
+                bool drawn = false;
+                if (ci.hCursor != IntPtr.Zero)
+                {
+                    IntPtr hdc = g.GetHdc();
+                    try
+                    {
+                        drawn = DrawIconEx(hdc, cx, cy, ci.hCursor, 32, 32, 0, IntPtr.Zero, DI_NORMAL);
+                    }
+                    finally
+                    {
+                        g.ReleaseHdc(hdc);
+                    }
+                }
+                if (!drawn)
+                {
+                    // Crisp high-visibility fallback pointer so cursor is never invisible on PC Mirror
+                    var pts = new[]
+                    {
+                        new Point(cx, cy),
+                        new Point(cx, cy + 22),
+                        new Point(cx + 6, cy + 16),
+                        new Point(cx + 12, cy + 24),
+                        new Point(cx + 15, cy + 22),
+                        new Point(cx + 9, cy + 14),
+                        new Point(cx + 17, cy + 14)
+                    };
+                    g.FillPolygon(Brushes.White, pts);
+                    using var outline = new Pen(Color.Black, 1.5f);
+                    g.DrawPolygon(outline, pts);
+                }
+            }
+        }
+        catch { }
         return bmp;
     }
 

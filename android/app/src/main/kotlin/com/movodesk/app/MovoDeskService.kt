@@ -127,39 +127,116 @@ class MovoDeskService : Service() {
 
     fun triggerClick(button: MouseButtonCode) = performBackgroundClick(button)
 
+    private fun extractClipboardPngBytes(clip: android.content.ClipData): ByteArray? {
+        if (clip.itemCount <= 0) return null
+        val item = clip.getItemAt(0)
+        val uri = item.uri ?: return null
+        val resolverMime = try { contentResolver.getType(uri) ?: "" } catch (_: Exception) { "" }
+        val descHasImage = clip.description?.hasMimeType("image/*") == true ||
+            (0 until (clip.description?.mimeTypeCount ?: 0)).any {
+                clip.description?.getMimeType(it)?.startsWith("image/", ignoreCase = true) == true
+            }
+        if (!resolverMime.startsWith("image/", ignoreCase = true) && !descHasImage) return null
+        return try {
+            val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
+            if (com.movodesk.domain.ClipboardValidation.isValidPng(bytes)) {
+                bytes
+            } else {
+                val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+                val out = java.io.ByteArrayOutputStream()
+                bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+                bmp.recycle()
+                out.toByteArray()
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun saveClipboardImageToCache(prefix: String, pngBytes: ByteArray): java.io.File? {
+        return try {
+            val dir = java.io.File(cacheDir, "clipboard").apply { mkdirs() }
+            val file = java.io.File(dir, "$prefix-${System.currentTimeMillis()}.png")
+            file.writeBytes(pngBytes)
+            file
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun autoSyncPhoneClipboard(): Boolean {
+        val prefs = getSharedPreferences("movodesk_ui_prefs", Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("pc_perm_clip", true) || !prefs.getBoolean("auto_sync_clipboard", true)) return false
+        if (sessionClient.snapshot.value.state != com.movodesk.domain.SessionState.AUTHENTICATED) return false
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return false
+        val clip = cm.primaryClip ?: return false
+        if (clip.itemCount <= 0) return false
+        if (ClipboardHistoryStore.isSensitiveClip(clip.description)) return false
+        val clipTs = try { clip.description?.timestamp ?: 0L } catch (_: Exception) { 0L }
+        val lastSavedTs = prefs.getLong("last_synced_clip_ts", 0L)
+        if (clipTs > 0L && clipTs == lastSavedTs) return false
+        val lastSavedHash = prefs.getString("last_synced_clip_hash", "") ?: ""
+        if (ClipboardHistoryStore.lastSyncedHash.isEmpty() && lastSavedHash.isNotEmpty()) {
+            ClipboardHistoryStore.lastSyncedHash = lastSavedHash
+        }
+        val pngBytes = extractClipboardPngBytes(clip)
+        if (pngBytes != null) {
+            val hash = ClipboardHistoryStore.sha256Bytes(pngBytes)
+            if ("I:$hash" == ClipboardHistoryStore.lastSyncedHash || "I:$hash" == lastSavedHash) {
+                if (clipTs > 0L) prefs.edit().putLong("last_synced_clip_ts", clipTs).apply()
+                return false
+            }
+            val file = saveClipboardImageToCache("phone-clip", pngBytes) ?: return false
+            if (ClipboardHistoryStore.recordPhoneImage(file.absolutePath, hash)) {
+                prefs.edit()
+                    .putString("last_synced_clip_hash", ClipboardHistoryStore.lastSyncedHash)
+                    .putLong("last_synced_clip_ts", clipTs)
+                    .apply()
+                sessionClient.sendClipboardImagePng(pngBytes)
+                return true
+            }
+            return false
+        }
+        val text = clip.getItemAt(0).coerceToText(this)?.toString() ?: return false
+        if (ClipboardHistoryStore.recordPhoneCopy(text)) {
+            prefs.edit()
+                .putString("last_synced_clip_hash", ClipboardHistoryStore.lastSyncedHash)
+                .putLong("last_synced_clip_ts", clipTs)
+                .apply()
+            sessionClient.sendClipboardText(text)
+            return true
+        } else if (clipTs > 0L) {
+            prefs.edit().putLong("last_synced_clip_ts", clipTs).apply()
+        }
+        return false
+    }
+
     fun sendPhoneClipboardToTarget(): String {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
             ?: return "Clipboard unavailable"
         val clip = cm.primaryClip ?: return "Clipboard is empty"
         if (clip.itemCount == 0) return "Clipboard is empty"
         val item = clip.getItemAt(0)
+        val clipTs = try { clip.description?.timestamp ?: 0L } catch (_: Exception) { 0L }
 
         // Check for image URI first (companion app only)
-        val uri = item.uri
-        if (uri != null) {
+        val pngBytes = extractClipboardPngBytes(clip)
+        if (pngBytes != null) {
             if (btHidController.isConnected) {
                 return "Image clipboard sync requires the MovoDesk Windows app."
             }
-            val mime = contentResolver.getType(uri) ?: ""
-            if (mime.startsWith("image/")) {
-                return try {
-                    val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    if (bytes != null && com.movodesk.domain.ClipboardValidation.isValidPng(bytes)) {
-                        sessionClient.sendClipboardImagePng(bytes)
-                        "Sent PNG image to PC clipboard"
-                    } else if (bytes != null) {
-                        val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                        if (bmp != null) {
-                            val out = java.io.ByteArrayOutputStream()
-                            bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
-                            sessionClient.sendClipboardImagePng(out.toByteArray())
-                            "Sent image (PNG) to PC clipboard"
-                        } else "Unsupported image format"
-                    } else "Could not read image"
-                } catch (ex: Exception) {
-                    "Image read error: ${ex.message}"
-                }
+            val hash = ClipboardHistoryStore.sha256Bytes(pngBytes)
+            val file = saveClipboardImageToCache("phone-clip", pngBytes)
+            if (file != null) {
+                ClipboardHistoryStore.recordPhoneImageForce(file.absolutePath, hash)
+                getSharedPreferences("movodesk_ui_prefs", Context.MODE_PRIVATE)
+                    .edit()
+                    .putString("last_synced_clip_hash", ClipboardHistoryStore.lastSyncedHash)
+                    .putLong("last_synced_clip_ts", clipTs)
+                    .apply()
             }
+            sessionClient.sendClipboardImagePng(pngBytes)
+            return "Sent image to PC clipboard"
         }
 
         val text = item.coerceToText(this)?.toString()
@@ -168,33 +245,62 @@ class MovoDeskService : Service() {
             Thread { btHidController.typeText(text) }.start()
             "Typing clipboard text to TV / HID..."
         } else {
+            ClipboardHistoryStore.recordPhoneCopyForce(text)
+            getSharedPreferences("movodesk_ui_prefs", Context.MODE_PRIVATE)
+                .edit()
+                .putString("last_synced_clip_hash", ClipboardHistoryStore.lastSyncedHash)
+                .putLong("last_synced_clip_ts", clipTs)
+                .apply()
             sessionClient.sendClipboardText(text)
             "Sent text to PC clipboard"
         }
     }
 
     private fun writeTextToAndroidClipboard(text: String) {
+        if (text.startsWith("clip_delete_hash:", ignoreCase = true)) {
+            val hash = text.substring("clip_delete_hash:".length).trim()
+            serviceScope.launch { ClipboardHistoryStore.deleteByContentHash(hash) }
+            return
+        }
+        if (text.startsWith("clip_delete:", ignoreCase = true)) {
+            val target = text.substring("clip_delete:".length).trim()
+            serviceScope.launch { ClipboardHistoryStore.deleteByText(target) }
+            return
+        }
         serviceScope.launch {
             ClipboardHistoryStore.recordDeskCopy(text)
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return@launch
-            cm.setPrimaryClip(android.content.ClipData.newPlainText("MovoDesk", text))
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+            cm?.setPrimaryClip(android.content.ClipData.newPlainText("MovoDesk", text))
+            val newTs = try { cm?.primaryClipDescription?.timestamp ?: 0L } catch (_: Exception) { 0L }
+            getSharedPreferences("movodesk_ui_prefs", Context.MODE_PRIVATE)
+                .edit()
+                .putString("last_synced_clip_hash", ClipboardHistoryStore.lastSyncedHash)
+                .putLong("last_synced_clip_ts", newTs)
+                .apply()
+            showReceivedLinksNotification(text)
         }
     }
 
     private fun writePngToAndroidClipboard(pngBytes: ByteArray) {
         serviceScope.launch(Dispatchers.IO) {
             try {
-                val dir = java.io.File(cacheDir, "clipboard").apply { mkdirs() }
-                val file = java.io.File(dir, "pc-clip.png")
-                file.writeBytes(pngBytes)
+                val hash = ClipboardHistoryStore.sha256Bytes(pngBytes)
+                val file = saveClipboardImageToCache("pc-clip", pngBytes) ?: return@launch
                 val uri = androidx.core.content.FileProvider.getUriForFile(
                     this@MovoDeskService,
                     "${packageName}.fileprovider",
                     file
                 )
                 serviceScope.launch(Dispatchers.Main.immediate) {
-                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return@launch
-                    cm.setPrimaryClip(android.content.ClipData.newUri(contentResolver, "MovoDesk Image", uri))
+                    ClipboardHistoryStore.recordDeskImage(file.absolutePath, hash)
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                    cm?.setPrimaryClip(android.content.ClipData.newUri(contentResolver, "MovoDesk Image", uri))
+                    val newTs = try { cm?.primaryClipDescription?.timestamp ?: 0L } catch (_: Exception) { 0L }
+                    getSharedPreferences("movodesk_ui_prefs", Context.MODE_PRIVATE)
+                        .edit()
+                        .putString("last_synced_clip_hash", ClipboardHistoryStore.lastSyncedHash)
+                        .putLong("last_synced_clip_ts", newTs)
+                        .apply()
                 }
             } catch (_: Exception) { }
         }
@@ -629,8 +735,12 @@ class MovoDeskService : Service() {
             val viewIntent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            // Try to auto-open immediately on phone (also show notification in case OS blocks background launch)
-            runCatching { startActivity(viewIntent) }
+            // Auto-open immediately only if user enabled "Auto-Open Copied Links" (OFF by default)
+            val autoOpen = getSharedPreferences("movodesk_ui_prefs", Context.MODE_PRIVATE)
+                .getBoolean("auto_open_links", false)
+            if (autoOpen) {
+                runCatching { startActivity(viewIntent) }
+            }
             val openPi = PendingIntent.getActivity(
                 this,
                 baseId,
@@ -643,10 +753,11 @@ class MovoDeskService : Service() {
                 .setContentTitle(if (isYt) "YouTube link received — open?" else "Website received — open?")
                 .setContentText(url)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(url))
+                .setSound(soundUri)
                 .setAutoCancel(true)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setContentIntent(openPi)
-                .addAction(0, if (isYt) "Open Video" else "Open Website", openPi)
+                .addAction(0, if (isYt) "Open Video" else "Open", openPi)
                 .build()
             nm.notify(baseId, notif)
         } else {

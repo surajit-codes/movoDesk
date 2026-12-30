@@ -129,6 +129,7 @@ class MainActivity : ComponentActivity() {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             val binder = service as? MovoDeskService.LocalBinder ?: return
             boundService = binder.getService()
+            window.decorView.postDelayed({ autoSyncClipboardIfChanged() }, 350L)
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
@@ -301,10 +302,8 @@ class MainActivity : ComponentActivity() {
                             svc.setDwellThresholdMs(ms)
                         }
                         svc.setDwellThresholdMs(prefs.getLong("dwell_ms", 800L))
-                        svc.sessionClient.onRemoteClipboardText = { text ->
-                            ClipboardHistoryStore.recordDeskCopy(text)
-                            svc.showReceivedLinksNotification(text)
-                        }
+                        // Keep MovoDeskService.writeTextToAndroidClipboard as the single handler so
+                        // clip_delete_hash:/clip_delete: are intercepted silently and timestamps stay persisted.
                         svc.sessionClient.onHostFileReceived = { fileName, sizeBytes ->
                             svc.showFileReceivedNotification(fileName, sizeBytes)
                         }
@@ -450,6 +449,7 @@ class MainActivity : ComponentActivity() {
                                     "clipboardSync" -> {
                                         prefs.edit().putBoolean("auto_sync_clipboard", value).putBoolean("pc_perm_clip", value).apply()
                                     }
+                                    "autoOpenLinks" -> prefs.edit().putBoolean("auto_open_links", value).apply()
                                     "screenshot" -> prefs.edit().putBoolean("pc_perm_shot", value).apply()
                                     "recording" -> prefs.edit().putBoolean("pc_perm_rec", value).apply()
                                     "preview" -> prefs.edit().putBoolean("pc_perm_preview", value).apply()
@@ -458,11 +458,12 @@ class MainActivity : ComponentActivity() {
                                     "cam_1080p_30" -> if (value) prefs.edit().putString("camera_preset", "1080p|30").apply()
                                     "fileBrowsing" -> prefs.edit().putBoolean("pc_perm_files", value).apply()
                                 }
-                                android.widget.Toast.makeText(
-                                    this@MainActivity,
-                                    "PC updated $key: ${if (value) "ON" else "OFF"}",
-                                    android.widget.Toast.LENGTH_SHORT
-                                ).show()
+                            }
+                        }
+                        svc.sessionClient.onCursorStyleChanged = { style ->
+                            runOnUiThread {
+                                cursorStyle = style
+                                prefs.edit().putString("cursor_style", style).apply()
                             }
                         }
                     }
@@ -779,6 +780,12 @@ class MainActivity : ComponentActivity() {
                                     false
                                 }
                             },
+                            onToggleAutoOpenLinks = { enabled ->
+                                svc.sessionClient.sendSettingsSync("autoOpenLinks", enabled)
+                            },
+                            onPasteAndSend = {
+                                svc.sendPhoneClipboardToTarget()
+                            },
                             onClose = { showClipboardHistory = false }
                         )
                     }
@@ -987,6 +994,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         hasOverlayPermission = Settings.canDrawOverlays(this)
+        window.decorView.post { autoSyncClipboardIfChanged() }
         val ss = phoneStorageServer
         val svc = boundService
         if (ss != null && svc != null) {
@@ -1000,19 +1008,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun autoSyncClipboardIfChanged() {
-        val prefs = getSharedPreferences("movodesk_ui_prefs", Context.MODE_PRIVATE)
-        if (!prefs.getBoolean("auto_sync_clipboard", false)) return
         val svc = boundService ?: return
-        if (svc.sessionClient.snapshot.value.state != SessionState.AUTHENTICATED) return
-        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return
-        val clip = cm.primaryClip ?: return
-        if (clip.itemCount <= 0) return
-        if (ClipboardHistoryStore.isSensitiveClip(clip.description)) {
-            return
-        }
-        val text = clip.getItemAt(0).coerceToText(this)?.toString() ?: return
-        if (ClipboardHistoryStore.recordPhoneCopy(text)) {
-            svc.sessionClient.sendClipboardText(text)
+        if (svc.autoSyncPhoneClipboard()) {
             android.widget.Toast.makeText(this, "Sent to PC clipboard", android.widget.Toast.LENGTH_SHORT).show()
         }
     }
@@ -1138,22 +1135,27 @@ private fun MovoDeskShell(
     val currentOrientation = androidx.compose.ui.platform.LocalConfiguration.current.orientation
 
     LaunchedEffect(sessionClient) {
+        var lastToastMsg = ""
+        var lastToastAt = 0L
         sessionClient.onClipboardResult = { result ->
             val msg = com.movodesk.domain.ClipboardValidation.formatResultMessage(result)
-            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+            val now = android.os.SystemClock.elapsedRealtime()
+            // Deduplicate identical failure/status messages within 3.5s so failed sends never spam
+            if (msg != lastToastMsg || now - lastToastAt > 3500L) {
+                lastToastMsg = msg
+                lastToastAt = now
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                }
             }
         }
-        sessionClient.onClipboardAck = { msg ->
-            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
-            }
-        }
+        // Removed duplicate onClipboardAck toast (it fired right after onClipboardResult with the exact same text)
+        sessionClient.onClipboardAck = null
     }
 
-    // Sync selected cursor overlay style whenever a session finishes authenticating.
-    LaunchedEffect(isConnected, cursorStyle) {
-        if (isConnected && cursorStyle != "system") {
+    // Push current cursor style only once when a session connects (never echo remote changes)
+    LaunchedEffect(isConnected) {
+        if (isConnected) {
             sessionClient.sendCursorStyle(cursorStyle)
         }
     }
@@ -2249,6 +2251,15 @@ private fun SettingsConnectScreen(
             if (mainAct != null) {
                 val camPrefs = settingsCtx.getSharedPreferences("movodesk_ui_prefs", Context.MODE_PRIVATE)
                 var camPreset by remember { mutableStateOf(camPrefs.getString("camera_preset", "720p|30") ?: "720p|30") }
+                DisposableEffect(camPrefs) {
+                    val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { sp, key ->
+                        if (key == "camera_preset") {
+                            camPreset = sp.getString("camera_preset", "720p|30") ?: "720p|30"
+                        }
+                    }
+                    camPrefs.registerOnSharedPreferenceChangeListener(listener)
+                    onDispose { camPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     androidx.compose.material3.Icon(ActionIcons.Camera, contentDescription = null, tint = androidx.compose.ui.graphics.Color(0xFFF472B6), modifier = Modifier.size(18.dp))
                     Text("Camera Controls", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -2520,19 +2531,39 @@ private fun SettingsConnectScreen(
 
         }
         if (openSection == "access") {
-        // PC Remote Access Controls (directly below Appearance & Themes)
-        val pcPermPrefs = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("movodesk_prefs", android.content.Context.MODE_PRIVATE)
+        // PC Remote Access Controls — unified prefs file so Windows <-> Android sync updates live
+        val pcPermPrefs = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("movodesk_ui_prefs", android.content.Context.MODE_PRIVATE)
         var pcClipSync by remember { mutableStateOf(pcPermPrefs.getBoolean("pc_perm_clip", true)) }
+        var pcAutoOpenLinks by remember { mutableStateOf(pcPermPrefs.getBoolean("auto_open_links", false)) }
         var pcShot by remember { mutableStateOf(pcPermPrefs.getBoolean("pc_perm_shot", false)) }
         var pcRec by remember { mutableStateOf(pcPermPrefs.getBoolean("pc_perm_rec", false)) }
         var pcPreview by remember { mutableStateOf(pcPermPrefs.getBoolean("pc_perm_preview", false)) }
         var pcFiles by remember { mutableStateOf(pcPermPrefs.getBoolean("pc_perm_files", true)) }
+        DisposableEffect(pcPermPrefs) {
+            val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { sp, key ->
+                when (key) {
+                    "pc_perm_clip" -> pcClipSync = sp.getBoolean("pc_perm_clip", true)
+                    "auto_open_links" -> pcAutoOpenLinks = sp.getBoolean("auto_open_links", false)
+                    "pc_perm_shot" -> pcShot = sp.getBoolean("pc_perm_shot", false)
+                    "pc_perm_rec" -> pcRec = sp.getBoolean("pc_perm_rec", false)
+                    "pc_perm_preview" -> pcPreview = sp.getBoolean("pc_perm_preview", false)
+                    "pc_perm_files" -> pcFiles = sp.getBoolean("pc_perm_files", true)
+                }
+            }
+            pcPermPrefs.registerOnSharedPreferenceChangeListener(listener)
+            onDispose { pcPermPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
+        }
         SettingsCard("PC REMOTE ACCESS CONTROLS") {
             ToggleRow("Clipboard Sync (Text & PNG)", pcClipSync, {
                 pcClipSync = it
                 pcPermPrefs.edit().putBoolean("pc_perm_clip", it).apply()
                 sessionClient.sendSettingsSync("clipboardSync", it)
             }, ActionIcons.Clipboard, androidx.compose.ui.graphics.Color(0xFF60A5FA))
+            ToggleRow("Auto-Open Copied Links", pcAutoOpenLinks, {
+                pcAutoOpenLinks = it
+                pcPermPrefs.edit().putBoolean("auto_open_links", it).apply()
+                sessionClient.sendSettingsSync("autoOpenLinks", it)
+            }, ActionIcons.Reconnect, androidx.compose.ui.graphics.Color(0xFF22C55E))
             ToggleRow("Screenshot Capture", pcShot, {
                 pcShot = it
                 pcPermPrefs.edit().putBoolean("pc_perm_shot", it).apply()
@@ -3215,18 +3246,19 @@ private fun SettingsConnectScreen(
 
 @Composable
 private fun SettingsMenuGroup(title: String, content: @Composable () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+    Column(verticalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.fillMaxWidth()) {
         Text(
             title,
-            fontSize = 10.5.sp,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 10.dp, top = 4.dp)
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.8.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+            modifier = Modifier.padding(start = 14.dp, top = 6.dp)
         )
         Surface(
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 2.dp,
+            tonalElevation = 1.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -3248,24 +3280,25 @@ private fun SettingsMenuRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 13.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Box(
             modifier = Modifier
                 .size(34.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(badgeColor),
+                .clip(RoundedCornerShape(12.dp))
+                .background(badgeColor.copy(alpha = 0.16f))
+                .border(1.dp, badgeColor.copy(alpha = 0.30f), RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center
         ) {
-            Icon(icon, contentDescription = null, tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(18.dp))
+            Icon(icon, contentDescription = null, tint = badgeColor, modifier = Modifier.size(18.dp))
         }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
-            Text(subtitle, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
+            Text(subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.82f), maxLines = 1)
         }
-        Text("›", fontSize = 20.sp, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
+        Text("›", fontSize = 20.sp, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f))
     }
 }
 
@@ -3274,23 +3307,32 @@ private fun SettingsMenuDivider() {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 64.dp, end = 16.dp)
-            .height(0.7.dp)
-            .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.18f))
+            .padding(start = 57.dp, end = 14.dp)
+            .height(0.5.dp)
+            .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.16f))
     )
 }
 
 @Composable
 private fun SettingsCard(title: String, content: @Composable () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 2.dp,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(title, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.secondary)
-            content()
+    Column(verticalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.fillMaxWidth()) {
+        Text(
+            title,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.8.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+            modifier = Modifier.padding(start = 14.dp, top = 6.dp)
+        )
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 1.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                content()
+            }
         }
     }
 }
@@ -3329,32 +3371,33 @@ private fun ToggleRow(
     tint: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.primary
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
-            modifier = Modifier.weight(1f).padding(end = 10.dp),
+            modifier = Modifier.weight(1f).padding(end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (icon != null) {
                 Box(
                     modifier = Modifier
-                        .size(32.dp)
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(tint.copy(alpha = 0.16f)),
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(tint.copy(alpha = 0.16f))
+                        .border(1.dp, tint.copy(alpha = 0.30f), RoundedCornerShape(12.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     androidx.compose.material3.Icon(
                         imageVector = icon,
                         contentDescription = null,
                         tint = tint,
-                        modifier = Modifier.size(17.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
-            Text(label, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+            Text(label, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }

@@ -51,7 +51,7 @@ public partial class MainWindow : Window
     private string _phoneStorageToken = "";
     private int _phoneLoadSeq;
     private bool _suppressSettingsSync;
-    private sealed record DeskClipItem(string Text, string Meta)
+    private sealed record DeskClipItem(string Text, string Meta, System.Windows.Media.ImageSource? Thumbnail = null, bool ShowSend = true, string ContentHash = "")
     {
         public string? FirstUrl
         {
@@ -65,6 +65,9 @@ public partial class MainWindow : Window
             }
         }
         public Visibility VisitVisibility => FirstUrl is not null ? Visibility.Visible : Visibility.Collapsed;
+        public Visibility ImageVisibility => Thumbnail is not null ? Visibility.Visible : Visibility.Collapsed;
+        public Visibility TextVisibility => Thumbnail is null ? Visibility.Visible : Visibility.Collapsed;
+        public Visibility SendVisibility => ShowSend ? Visibility.Visible : Visibility.Collapsed;
     }
     private readonly List<DeskClipItem> _deskClipHistory = [];
     private readonly List<DeskClipItem> _phoneClipHistory = [];
@@ -129,7 +132,7 @@ public partial class MainWindow : Window
             var elapsed = DateTimeOffset.UtcNow - _recStartedUtc;
             RecordingBannerText.Text = $"REC {elapsed:mm\\:ss} — Recording screen";
         };
-        _clipboardTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1200) };
+        _clipboardTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
         _clipboardTimer.Tick += OnClipboardPollTick;
         _fileBatchTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
         _fileBatchTimer.Tick += (_, _) =>
@@ -143,11 +146,20 @@ public partial class MainWindow : Window
         _sessionManager.CursorStyleChanged += style => Dispatcher.Invoke(() => ApplyCursorStyleFromRemote(style));
         _sessionManager.MirrorFrameReceived += frame => Dispatcher.Invoke(() =>
         {
+            bool created = false;
             if (_mirrorWindow is null || !_mirrorWindow.IsLoaded)
             {
                 _mirrorWindow = new PhoneMirrorWindow();
                 _mirrorWindow.Closed += (_, _) => _mirrorWindow = null;
                 _mirrorWindow.Show();
+                created = true;
+            }
+            if (created || _mirrorWindow.WindowState == WindowState.Minimized)
+            {
+                _mirrorWindow.WindowState = WindowState.Normal;
+                _mirrorWindow.Topmost = true;
+                _mirrorWindow.Activate();
+                _mirrorWindow.Topmost = false;
             }
             _mirrorWindow.UpdateFrame(frame);
         });
@@ -274,6 +286,7 @@ public partial class MainWindow : Window
                 switch (key)
                 {
                     case "clipboardSync": AllowClipboardSyncCheckBox.IsChecked = val; break;
+                    case "autoOpenLinks": AllowAutoOpenLinksCheckBox.IsChecked = val; break;
                     case "screenshot": AllowScreenshotCheckBox.IsChecked = val; break;
                     case "recording": AllowRecordingCheckBox.IsChecked = val; break;
                     case "preview": AllowPreviewCheckBox.IsChecked = val; break;
@@ -291,6 +304,29 @@ public partial class MainWindow : Window
         });
         _sessionManager.ClipboardTextWriter = async text =>
         {
+            if (text.StartsWith("clip_delete_hash:", StringComparison.OrdinalIgnoreCase))
+            {
+                var targetHash = text["clip_delete_hash:".Length..].Trim();
+                await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
+                {
+                    _deskClipHistory.RemoveAll(i => string.Equals(i.ContentHash, targetHash, StringComparison.OrdinalIgnoreCase));
+                    _phoneClipHistory.RemoveAll(i => string.Equals(i.ContentHash, targetHash, StringComparison.OrdinalIgnoreCase));
+                    RefreshClipboardHistoryUi();
+                });
+                return new ClipboardWriteResult(true, "text", 0);
+            }
+            if (text.StartsWith("clip_delete:", StringComparison.OrdinalIgnoreCase))
+            {
+                var target = text["clip_delete:".Length..].Trim();
+                var targetHash = HashString("T:" + target);
+                await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
+                {
+                    _deskClipHistory.RemoveAll(i => string.Equals(i.Text.Trim(), target, StringComparison.Ordinal) || string.Equals(i.ContentHash, targetHash, StringComparison.OrdinalIgnoreCase));
+                    _phoneClipHistory.RemoveAll(i => string.Equals(i.Text.Trim(), target, StringComparison.Ordinal) || string.Equals(i.ContentHash, targetHash, StringComparison.OrdinalIgnoreCase));
+                    RefreshClipboardHistoryUi();
+                });
+                return new ClipboardWriteResult(true, "text", 0);
+            }
             if (text.StartsWith("open_url:", StringComparison.OrdinalIgnoreCase))
             {
                 var targetUrl = text["open_url:".Length..].Trim();
@@ -324,6 +360,10 @@ public partial class MainWindow : Window
                     ? $"Clipboard synced from phone ({res.Bytes} B text)"
                     : $"Clipboard error: {res.Reason}";
                 ClipboardBanner.Visibility = Visibility.Visible;
+                if (res.Ok)
+                {
+                    _tray.ShowNotification("Clipboard from Phone", text.Length > 90 ? text[..87] + "..." : text);
+                }
                 return res;
             });
         };
@@ -340,6 +380,24 @@ public partial class MainWindow : Window
                     ? $"Clipboard synced from phone ({res.Bytes / 1024} KB PNG)"
                     : $"Clipboard error: {res.Reason}";
                 ClipboardBanner.Visibility = Visibility.Visible;
+                if (res.Ok)
+                {
+                    System.Windows.Media.Imaging.BitmapImage? thumb = null;
+                    try
+                    {
+                        using var tms = new MemoryStream(pngBytes);
+                        thumb = new System.Windows.Media.Imaging.BitmapImage();
+                        thumb.BeginInit();
+                        thumb.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+                        thumb.DecodePixelWidth = 220;
+                        thumb.StreamSource = tms;
+                        thumb.EndInit();
+                        thumb.Freeze();
+                    }
+                    catch { thumb = null; }
+                    RecordClipHistory(_phoneClipHistory, $"[Image • {res.Bytes / 1024} KB PNG]", "From Phone", thumb, HashBytes(pngBytes));
+                    _tray.ShowNotification("Image from Phone", $"Copied {res.Bytes / 1024} KB PNG to Windows clipboard");
+                }
                 return res;
             });
         };
@@ -356,6 +414,9 @@ public partial class MainWindow : Window
             _tray.UpdateTooltip(_fileBatchCount > 1
                 ? $"MovoDesk: Received {_fileBatchCount} files"
                 : $"MovoDesk: Saved {name}");
+            _tray.ShowNotification(
+                _fileBatchCount > 1 ? $"Received {_fileBatchCount} Files" : "File Received from Phone",
+                $"{name} ({bytes / 1024.0:F1} KB) saved to Downloads\\MovoDesk");
             RefreshFilesHub();
         });
         _sessionManager.CaptureConsentNeeded += kind => Dispatcher.Invoke(() =>
@@ -407,6 +468,7 @@ public partial class MainWindow : Window
         SourceInitialized += (_, _) => SetTitleBarDarkMode(dark: true);
         Loaded += async (_, _) =>
         {
+            LoadPersistedSettings();
             if (!_wsServer.IsRunning)
             {
                 await StartWifiServerInternalAsync(showBusyDialog: false);
@@ -479,6 +541,11 @@ public partial class MainWindow : Window
         _fileBatchTimer.Stop();
         _fileBatchCount = 0;
         FileReceivedBanner.Visibility = Visibility.Collapsed;
+    }
+
+    private void OnDismissClipboardBannerClick(object sender, RoutedEventArgs e)
+    {
+        ClipboardBanner.Visibility = Visibility.Collapsed;
     }
 
     private async Task<bool> StartWifiServerInternalAsync(bool showBusyDialog)
@@ -600,8 +667,11 @@ public partial class MainWindow : Window
         CursorStylePopup.IsOpen = false;
         if (sender is System.Windows.Controls.Button { Tag: string style, Content: string label })
         {
+            _currentCursorStyle = style;
             CursorStyleBtn.Content = $"{label}  ▾";
             _cursorOverlay?.ApplyStyle(style);
+            SavePersistedSettings();
+            _ = _sessionManager.SendCommandToActiveSessionAsync("session.cursor_style", new { style });
         }
     }
 
@@ -647,12 +717,20 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnClipAutoOpenToggled(object sender, RoutedEventArgs e)
+    {
+        AllowAutoOpenLinksCheckBox.IsChecked = ClipAutoOpenCheckBox.IsChecked == true;
+        OnConsentToggled(sender, e);
+    }
+
     private void OnConsentToggled(object sender, RoutedEventArgs e)
     {
         _sessionManager.CaptureConsent.AllowScreenshotCapture = AllowScreenshotCheckBox.IsChecked == true;
         _sessionManager.CaptureConsent.AllowScreenRecording = AllowRecordingCheckBox.IsChecked == true;
         _sessionManager.CaptureConsent.AllowScreenPreview = AllowPreviewCheckBox.IsChecked == true;
         _sessionManager.CaptureConsent.AllowClipboardSync = AllowClipboardSyncCheckBox.IsChecked == true;
+        _sessionManager.CaptureConsent.AllowAutoOpenLinks = AllowAutoOpenLinksCheckBox.IsChecked == true;
+        ClipAutoOpenCheckBox.IsChecked = _sessionManager.CaptureConsent.AllowAutoOpenLinks;
         _sessionManager.CaptureConsent.AllowFileBrowsing = AllowFileBrowsingCheckBox.IsChecked == true;
         if (_sessionManager.CaptureConsent.AllowClipboardSync)
         {
@@ -666,12 +744,15 @@ public partial class MainWindow : Window
         var offBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(100, 116, 139));
         ClipDot.Fill = _sessionManager.CaptureConsent.AllowClipboardSync ? activeBrush : offBrush;
         ClipDescText.Text = _sessionManager.CaptureConsent.AllowClipboardSync ? "Active — ready to sync text & PNG" : "Off — phone cannot paste or read clipboard";
+        AutoOpenDot.Fill = _sessionManager.CaptureConsent.AllowAutoOpenLinks ? activeBrush : offBrush;
+        AutoOpenDescText.Text = _sessionManager.CaptureConsent.AllowAutoOpenLinks ? "Active — copied links auto-open immediately on phone" : "Off — shows Open button notification only when links are copied";
         ShotDot.Fill = _sessionManager.CaptureConsent.AllowScreenshotCapture ? activeBrush : offBrush;
         ShotDescText.Text = _sessionManager.CaptureConsent.AllowScreenshotCapture ? "Active — saves PNG to Pictures\\MovoDesk" : "Off — saves to Pictures\\MovoDesk when enabled";
         RecDot.Fill = _sessionManager.CaptureConsent.AllowScreenRecording ? activeBrush : offBrush;
         if (!_suppressSettingsSync)
         {
             _ = _sessionManager.SendCommandToActiveSessionAsync("settings.sync", new { key = "clipboardSync", value = _sessionManager.CaptureConsent.AllowClipboardSync });
+            _ = _sessionManager.SendCommandToActiveSessionAsync("settings.sync", new { key = "autoOpenLinks", value = _sessionManager.CaptureConsent.AllowAutoOpenLinks });
             _ = _sessionManager.SendCommandToActiveSessionAsync("settings.sync", new { key = "screenshot", value = _sessionManager.CaptureConsent.AllowScreenshotCapture });
             _ = _sessionManager.SendCommandToActiveSessionAsync("settings.sync", new { key = "recording", value = _sessionManager.CaptureConsent.AllowScreenRecording });
             _ = _sessionManager.SendCommandToActiveSessionAsync("settings.sync", new { key = "preview", value = _sessionManager.CaptureConsent.AllowScreenPreview });
@@ -693,6 +774,81 @@ public partial class MainWindow : Window
         ConsentHighlightBanner.Visibility = Visibility.Collapsed;
         ConsentCardBorder.BorderThickness = new Thickness(0);
         UpdateRecordingIndicator(_captureService.IsRecording || _sessionManager.GetSnapshot().IsPreviewActive);
+        SavePersistedSettings();
+    }
+
+    private static string SettingsFilePath =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MovoDesk", "settings.json");
+
+    private sealed record PersistedSettings(
+        bool ClipboardSync = false,
+        bool AutoOpenLinks = false,
+        bool Screenshot = false,
+        bool Recording = false,
+        bool Preview = false,
+        bool FileBrowsing = true,
+        string CursorStyle = "system"
+    );
+
+    private string _currentCursorStyle = "system";
+
+    private void SavePersistedSettings()
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(SettingsFilePath)!);
+            var data = new PersistedSettings(
+                _sessionManager.CaptureConsent.AllowClipboardSync,
+                _sessionManager.CaptureConsent.AllowAutoOpenLinks,
+                _sessionManager.CaptureConsent.AllowScreenshotCapture,
+                _sessionManager.CaptureConsent.AllowScreenRecording,
+                _sessionManager.CaptureConsent.AllowScreenPreview,
+                _sessionManager.CaptureConsent.AllowFileBrowsing,
+                _currentCursorStyle
+            );
+            File.WriteAllText(SettingsFilePath, System.Text.Json.JsonSerializer.Serialize(data));
+        }
+        catch { }
+    }
+
+    private void LoadPersistedSettings()
+    {
+        try
+        {
+            if (!File.Exists(SettingsFilePath)) return;
+            var data = System.Text.Json.JsonSerializer.Deserialize<PersistedSettings>(File.ReadAllText(SettingsFilePath));
+            if (data is null) return;
+            _suppressSettingsSync = true;
+            try
+            {
+                AllowClipboardSyncCheckBox.IsChecked = data.ClipboardSync;
+                AllowAutoOpenLinksCheckBox.IsChecked = data.AutoOpenLinks;
+                ClipAutoOpenCheckBox.IsChecked = data.AutoOpenLinks;
+                AllowScreenshotCheckBox.IsChecked = data.Screenshot;
+                AllowRecordingCheckBox.IsChecked = data.Recording;
+                AllowPreviewCheckBox.IsChecked = data.Preview;
+                AllowFileBrowsingCheckBox.IsChecked = data.FileBrowsing;
+                _currentCursorStyle = string.IsNullOrWhiteSpace(data.CursorStyle) ? "system" : data.CursorStyle;
+                ApplyCursorStyleFromRemote(_currentCursorStyle);
+                OnConsentToggled(this, new RoutedEventArgs());
+            }
+            finally
+            {
+                _suppressSettingsSync = false;
+            }
+        }
+        catch { }
+    }
+
+    private void PushAllSettingsToActiveSession()
+    {
+        _ = _sessionManager.SendCommandToActiveSessionAsync("settings.sync", new { key = "clipboardSync", value = _sessionManager.CaptureConsent.AllowClipboardSync });
+        _ = _sessionManager.SendCommandToActiveSessionAsync("settings.sync", new { key = "autoOpenLinks", value = _sessionManager.CaptureConsent.AllowAutoOpenLinks });
+        _ = _sessionManager.SendCommandToActiveSessionAsync("settings.sync", new { key = "screenshot", value = _sessionManager.CaptureConsent.AllowScreenshotCapture });
+        _ = _sessionManager.SendCommandToActiveSessionAsync("settings.sync", new { key = "recording", value = _sessionManager.CaptureConsent.AllowScreenRecording });
+        _ = _sessionManager.SendCommandToActiveSessionAsync("settings.sync", new { key = "preview", value = _sessionManager.CaptureConsent.AllowScreenPreview });
+        _ = _sessionManager.SendCommandToActiveSessionAsync("settings.sync", new { key = "fileBrowsing", value = _sessionManager.CaptureConsent.AllowFileBrowsing });
+        _ = _sessionManager.SendCommandToActiveSessionAsync("session.cursor_style", new { style = _currentCursorStyle });
     }
 
     private void ActivatePairingQrDisplay()
@@ -865,10 +1021,18 @@ public partial class MainWindow : Window
         return image;
     }
 
+    private bool _wasAuthenticated;
+
     private void OnSnapshotChanged(SessionSnapshot snapshot)
     {
         Dispatcher.Invoke(() =>
         {
+            bool nowAuth = snapshot.State == SessionState.Authenticated;
+            if (nowAuth && !_wasAuthenticated)
+            {
+                PushAllSettingsToActiveSession();
+            }
+            _wasAuthenticated = nowAuth;
             UpdateRecordingIndicator(snapshot.IsRecording || snapshot.IsPreviewActive);
             string rtt = snapshot.LastRttMs is long ms ? $" • {ms} ms" : "";
             if (snapshot.IsRecording)
@@ -1073,12 +1237,16 @@ public partial class MainWindow : Window
         RefreshClipboardHistoryUi();
     }
 
-    private void RecordClipHistory(List<DeskClipItem> target, string text, string source)
+    private void RecordClipHistory(List<DeskClipItem> target, string text, string source, System.Windows.Media.ImageSource? thumbnail = null, string contentHash = "")
     {
         var clean = text.Trim();
         if (clean.Length == 0) return;
-        target.RemoveAll(i => string.Equals(i.Text, clean, StringComparison.Ordinal));
-        target.Insert(0, new DeskClipItem(clean, $"{source} • {DateTime.Now:HH:mm:ss}"));
+        bool showSend = ReferenceEquals(target, _deskClipHistory);
+        string resolvedHash = !string.IsNullOrWhiteSpace(contentHash) ? contentHash : (thumbnail is null ? HashString("T:" + clean) : "");
+        target.RemoveAll(i =>
+            (!string.IsNullOrEmpty(resolvedHash) && string.Equals(i.ContentHash, resolvedHash, StringComparison.OrdinalIgnoreCase)) ||
+            (thumbnail is null && i.Thumbnail is null && string.Equals(i.Text, clean, StringComparison.Ordinal)));
+        target.Insert(0, new DeskClipItem(clean, $"{source} • {DateTime.Now:HH:mm:ss}", thumbnail, showSend, resolvedHash));
         if (target.Count > 50) target.RemoveAt(target.Count - 1);
         RefreshClipboardHistoryUi();
     }
@@ -1103,6 +1271,10 @@ public partial class MainWindow : Window
         ClipTabPhoneBtn.Style = _activeClipTab == "Phone" ? accent : ghost;
         ClipTabDeskBtn.ClearValue(System.Windows.Controls.Control.ForegroundProperty);
         ClipTabPhoneBtn.ClearValue(System.Windows.Controls.Control.ForegroundProperty);
+        if (DeskClipsTabLabel is not null)
+            DeskClipsTabLabel.Text = _deskClipHistory.Count > 0 ? $"Desk Clips ({_deskClipHistory.Count})" : "Desk Clips";
+        if (PhoneClipsTabLabel is not null)
+            PhoneClipsTabLabel.Text = _phoneClipHistory.Count > 0 ? $"Phone Clips ({_phoneClipHistory.Count})" : "Phone Clips";
     }
 
     private void OnClipTabDeskClick(object sender, RoutedEventArgs e) { _activeClipTab = "Desk"; RefreshClipboardHistoryUi(); }
@@ -1158,6 +1330,29 @@ public partial class MainWindow : Window
         {
             RecordClipHistory(_deskClipHistory, txt, "Resent");
             await _sessionManager.SendCommandToActiveSessionAsync("clipboard.text", new { text = txt });
+        }
+    }
+
+    private async void OnDeleteClipItemClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button { DataContext: DeskClipItem item }) return;
+        var choice = System.Windows.MessageBox.Show(
+            "Delete for BOTH devices?\n\n• Yes — Delete from PC & Phone\n• No — Delete only on PC\n• Cancel — Keep item",
+            "Delete Clipboard Item",
+            MessageBoxButton.YesNoCancel,
+            MessageBoxImage.Question);
+        if (choice == MessageBoxResult.Cancel) return;
+
+        _deskClipHistory.Remove(item);
+        _phoneClipHistory.Remove(item);
+        RefreshClipboardHistoryUi();
+
+        if (choice == MessageBoxResult.Yes)
+        {
+            string payload = !string.IsNullOrWhiteSpace(item.ContentHash)
+                ? $"clip_delete_hash:{item.ContentHash}"
+                : $"clip_delete:{item.Text}";
+            await _sessionManager.SendCommandToActiveSessionAsync("clipboard.text", new { text = payload });
         }
     }
 
@@ -2207,9 +2402,25 @@ public partial class MainWindow : Window
         }
     }
 
+    private List<string> GetSelectedFullPaths()
+    {
+        var list = new List<string>();
+        string root = FileOrganizer.GetReceivedRoot();
+        foreach (var item in ReceivedFilesListBox.SelectedItems)
+        {
+            if (item is ReceivedFileViewModel vm &&
+                FileOrganizer.TryResolveSafePath(root, vm.RelativePath, out string full) &&
+                File.Exists(full))
+            {
+                list.Add(full);
+            }
+        }
+        return list;
+    }
+
     private void OnFileSelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
     {
-        SelectionActionBar.Visibility = ReceivedFilesListBox.SelectedItem is ReceivedFileViewModel
+        SelectionActionBar.Visibility = ReceivedFilesListBox.SelectedItems.Count > 0
             ? Visibility.Visible
             : Visibility.Collapsed;
     }
@@ -2232,10 +2443,70 @@ public partial class MainWindow : Window
             RevealByRelativePath(vm.RelativePath);
     }
 
+    private void OnSelectedCopyClick(object sender, RoutedEventArgs e)
+    {
+        var paths = GetSelectedFullPaths();
+        if (paths.Count == 0) return;
+        try
+        {
+            var dropList = new System.Collections.Specialized.StringCollection();
+            foreach (var p in paths) dropList.Add(p);
+            System.Windows.Clipboard.SetFileDropList(dropList);
+            _tray.ShowNotification("Files Copied", $"Copied {paths.Count} file(s) to clipboard.");
+        }
+        catch (Exception ex)
+        {
+            System.Windows.MessageBox.Show($"Could not copy files: {ex.Message}", "MovoDesk", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private void OnSelectedMoveClick(object sender, RoutedEventArgs e)
+    {
+        var paths = GetSelectedFullPaths();
+        if (paths.Count == 0) return;
+        var dlg = new Microsoft.Win32.OpenFolderDialog { Title = $"Move {paths.Count} file(s) to..." };
+        if (dlg.ShowDialog() != true) return;
+        int moved = 0;
+        foreach (var src in paths)
+        {
+            try
+            {
+                string dest = Path.Combine(dlg.FolderName, Path.GetFileName(src));
+                int idx = 1;
+                while (File.Exists(dest))
+                {
+                    dest = Path.Combine(dlg.FolderName, $"{Path.GetFileNameWithoutExtension(src)} ({idx++}){Path.GetExtension(src)}");
+                }
+                File.Move(src, dest);
+                moved++;
+            }
+            catch { }
+        }
+        RefreshFilesHub();
+        _tray.ShowNotification("Files Moved", $"Moved {moved} file(s) to {Path.GetFileName(dlg.FolderName)}.");
+    }
+
     private void OnSelectedDeleteClick(object sender, RoutedEventArgs e)
     {
-        if (ReceivedFilesListBox.SelectedItem is ReceivedFileViewModel vm)
-            DeleteByRelativePath(vm.RelativePath);
+        var paths = GetSelectedFullPaths();
+        if (paths.Count == 0) return;
+        string prompt = paths.Count == 1
+            ? $"Move {Path.GetFileName(paths[0])} to Recycle Bin?"
+            : $"Move {paths.Count} selected files to Recycle Bin?";
+        if (System.Windows.MessageBox.Show(prompt, "Delete Received File(s)", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            return;
+        foreach (var p in paths)
+        {
+            try
+            {
+                Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(
+                    p,
+                    Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,
+                    Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+            }
+            catch { }
+        }
+        RefreshFilesHub();
     }
 
     private void OnGalleryTileMouseDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
@@ -2426,6 +2697,20 @@ public partial class MainWindow : Window
                     if (hash != _lastClipboardHash && ClipboardValidator.IsValidPng(png))
                     {
                         _lastClipboardHash = hash;
+                        System.Windows.Media.Imaging.BitmapImage? thumb = null;
+                        try
+                        {
+                            using var tms = new MemoryStream(png);
+                            thumb = new System.Windows.Media.Imaging.BitmapImage();
+                            thumb.BeginInit();
+                            thumb.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+                            thumb.DecodePixelWidth = 220;
+                            thumb.StreamSource = tms;
+                            thumb.EndInit();
+                            thumb.Freeze();
+                        }
+                        catch { thumb = null; }
+                        RecordClipHistory(_deskClipHistory, $"[Image • {png.Length / 1024} KB PNG]", "Auto-Sync", thumb, hash);
                         await _sessionManager.PushClipboardImagePngAsync(png);
                         ClipboardLogText.Text = $"[{DateTime.Now:HH:mm:ss}] TX image ({png.Length / 1024} KB PNG) — pushed to phone";
                     }

@@ -701,7 +701,10 @@
                                     </DockPanel>
                                 </Border>
                                 <Border x:Name="ClipboardBanner" Background="{DynamicResource AccentSoftBrush}" BorderBrush="#4007BEB8" BorderThickness="1" CornerRadius="10" Padding="12,8" Margin="0,10,0,0" Visibility="Collapsed">
-                                    <TextBlock x:Name="ClipboardBannerText" Text="Clipboard synced from phone" FontSize="12" FontWeight="Medium" />
+                                    <DockPanel LastChildFill="True">
+                                        <Button Content="×" ToolTip="Dismiss" DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Padding="8,2" FontSize="13" Margin="8,0,0,0" Click="OnDismissClipboardBannerClick" />
+                                        <TextBlock x:Name="ClipboardBannerText" Text="Clipboard synced from phone" FontSize="12" FontWeight="Medium" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                    </DockPanel>
                                 </Border>
                             </StackPanel>
                         </Border>
@@ -907,6 +910,8 @@
                     <DockPanel>
                         <StackPanel x:Name="SelectionActionBar" DockPanel.Dock="Right" Orientation="Horizontal" Visibility="Collapsed">
                             <Button Content="Open Selected" Style="{StaticResource AccentButton}" FontSize="11" Padding="11,5" Margin="0,0,6,0" Click="OnSelectedOpenClick" />
+                            <Button Content="Copy" Style="{StaticResource GhostButton}" FontSize="11" Padding="11,5" Margin="0,0,6,0" Click="OnSelectedCopyClick" />
+                            <Button Content="Move" Style="{StaticResource GhostButton}" FontSize="11" Padding="11,5" Margin="0,0,6,0" Click="OnSelectedMoveClick" />
                             <Button Content="Show in Folder" Style="{StaticResource GhostButton}" FontSize="11" Padding="11,5" Margin="0,0,6,0" Click="OnSelectedRevealClick" />
                             <Button Content="Delete" Style="{StaticResource GhostButton}" FontSize="11" Padding="11,5" Click="OnSelectedDeleteClick" />
                         </StackPanel>
@@ -933,16 +938,18 @@
                               HeadersVisibility="Column"
                               RowHeight="56"
                               ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                              SelectionMode="Single"
+                              SelectionMode="Extended"
                               SelectionChanged="OnFileSelectionChanged"
                               MouseDoubleClick="OnFileRowDoubleClick"
                               Visibility="Visible">
                         <DataGrid.ContextMenu>
                             <ContextMenu>
                                 <MenuItem Header="Open" Click="OnSelectedOpenClick" />
+                                <MenuItem Header="Copy File(s)" Click="OnSelectedCopyClick" />
+                                <MenuItem Header="Move To..." Click="OnSelectedMoveClick" />
                                 <MenuItem Header="Show in Folder" Click="OnSelectedRevealClick" />
                                 <Separator />
-                                <MenuItem Header="Delete" Click="OnSelectedDeleteClick" />
+                                <MenuItem Header="Delete Selected" Click="OnSelectedDeleteClick" />
                             </ContextMenu>
                         </DataGrid.ContextMenu>
                         <DataGrid.Columns>
@@ -1354,6 +1361,7 @@
             <DockPanel x:Name="ClipboardPanel" Visibility="Collapsed" LastChildFill="True" MaxWidth="740" HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
                 <DockPanel DockPanel.Dock="Top" Margin="0,0,0,16">
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <CheckBox x:Name="ClipAutoOpenCheckBox" Content="Auto-Open Links" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" Margin="0,0,12,0" Click="OnClipAutoOpenToggled" />
                         <Button Content="Send Desk Clip" Style="{StaticResource AccentButton}" Padding="14,8" Margin="0,0,8,0" Click="OnSendDeskClipboardToPhoneClick" />
                         <Button Content="Clear" Style="{StaticResource GhostButton}" Padding="12,8" Click="OnDeskClipboardClearClick" />
                     </StackPanel>
@@ -1405,7 +1413,7 @@
                                         <Line X1="12" Y1="17" X2="12" Y2="21" Stroke="#60A5FA" StrokeThickness="2" />
                                     </Canvas>
                                 </Viewbox>
-                                <TextBlock Text="Desk Clips" VerticalAlignment="Center" />
+                                <TextBlock x:Name="DeskClipsTabLabel" Text="Desk Clips" VerticalAlignment="Center" />
                             </StackPanel>
                         </Button>
                         <Button x:Name="ClipTabPhoneBtn" Style="{StaticResource GhostButton}" FontSize="12" Padding="10,7" Margin="2,0,0,0" Click="OnClipTabPhoneClick">
@@ -1416,7 +1424,7 @@
                                         <Line X1="10" Y1="18" X2="14" Y2="18" Stroke="#C084FC" StrokeThickness="2" />
                                     </Canvas>
                                 </Viewbox>
-                                <TextBlock Text="Phone Clips" VerticalAlignment="Center" />
+                                <TextBlock x:Name="PhoneClipsTabLabel" Text="Phone Clips" VerticalAlignment="Center" />
                             </StackPanel>
                         </Button>
                     </UniformGrid>
@@ -1444,10 +1452,12 @@
                                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
                                             <Button Content="Visit" Tag="{Binding FirstUrl}" Visibility="{Binding VisitVisibility}" ToolTip="Open link in browser" Style="{StaticResource GhostButton}" FontSize="11" Padding="10,5" Margin="0,0,6,0" Click="OnVisitClipItemClick" />
                                             <Button Content="Copy" Tag="{Binding Text}" Style="{StaticResource GhostButton}" FontSize="11" Padding="10,5" Margin="0,0,6,0" Click="OnCopyClipItemClick" />
-                                            <Button Content="Send" Tag="{Binding Text}" Style="{StaticResource AccentButton}" FontSize="11" Padding="10,5" Click="OnSendClipItemClick" />
+                                            <Button Content="Send" Tag="{Binding Text}" Visibility="{Binding SendVisibility}" Style="{StaticResource AccentButton}" FontSize="11" Padding="10,5" Margin="0,0,6,0" Click="OnSendClipItemClick" />
+                                            <Button Content="Delete" ToolTip="Delete from PC or both devices" Style="{StaticResource GhostButton}" Foreground="#F87171" FontSize="11" Padding="10,5" Click="OnDeleteClipItemClick" />
                                         </StackPanel>
                                         <StackPanel>
-                                            <TextBlock Text="{Binding Text}" FontSize="13" TextWrapping="Wrap" MaxHeight="62" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextPrimaryBrush}" />
+                                            <Image Source="{Binding Thumbnail}" Visibility="{Binding ImageVisibility}" MaxHeight="140" Margin="0,0,0,4" HorizontalAlignment="Left" Stretch="Uniform" />
+                                            <TextBlock Text="{Binding Text}" Visibility="{Binding TextVisibility}" FontSize="13" TextWrapping="Wrap" MaxHeight="62" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextPrimaryBrush}" />
                                             <TextBlock Text="{Binding Meta}" FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,4,0,0" />
                                         </StackPanel>
                                     </DockPanel>
@@ -1514,6 +1524,32 @@
                                             <Ellipse x:Name="ClipDot" Width="7" Height="7" Fill="#64748B" Margin="8,1,0,0" VerticalAlignment="Center" />
                                         </StackPanel>
                                         <TextBlock x:Name="ClipDescText" Text="Off — phone cannot paste or read Windows clipboard" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </DockPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource Divider}" />
+
+                            <!-- Auto-Open Copied Links (OFF by default — synced with Android) -->
+                            <Border CornerRadius="12" Padding="8,6" Margin="-8,-6" BorderThickness="1.5" BorderBrush="Transparent">
+                            <DockPanel LastChildFill="True">
+                                <CheckBox x:Name="AllowAutoOpenLinksCheckBox" DockPanel.Dock="Right" Style="{StaticResource ToggleSwitch}" Click="OnConsentToggled" />
+                                <StackPanel Orientation="Horizontal" Margin="0,0,16,0">
+                                    <Border Style="{StaticResource IconBadge}" Background="#2022C55E" Margin="0,0,14,0">
+                                        <Viewbox Width="18" Height="18">
+                                            <Canvas Width="24" Height="24">
+                                                <Path Data="M10,13 A5,5 0 0,0 17.54,13.54 L20.54,10.54 A5,5 0 0,0 13.46,3.46 L11.75,5.17" Stroke="#4ADE80" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                                <Path Data="M14,11 A5,5 0 0,0 6.46,10.46 L3.46,13.46 A5,5 0 0,0 10.54,20.54 L12.25,18.83" Stroke="#4ADE80" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                            </Canvas>
+                                        </Viewbox>
+                                    </Border>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="Auto-Open Copied Links" FontSize="14.5" FontWeight="SemiBold" />
+                                            <Ellipse x:Name="AutoOpenDot" Width="7" Height="7" Fill="#64748B" Margin="8,1,0,0" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                        <TextBlock x:Name="AutoOpenDescText" Text="Off — shows Open button notification only when links are copied" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,0" />
                                     </StackPanel>
                                 </StackPanel>
                             </DockPanel>

@@ -4,10 +4,12 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.text.format.DateUtils
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -54,6 +56,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -70,6 +73,8 @@ import androidx.compose.ui.unit.sp
 fun ClipboardHistoryScreen(
     isConnected: Boolean,
     onSendTextToDesk: (String) -> Boolean,
+    onPasteAndSend: () -> String = { "Clipboard unavailable" },
+    onToggleAutoOpenLinks: (Boolean) -> Unit = {},
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -79,6 +84,19 @@ fun ClipboardHistoryScreen(
     val secondary = cs.secondary
     val danger = Color(0xFFF87171)
     val liveGreen = Color(0xFF34D399)
+
+    val uiPrefs = remember(context) { context.getSharedPreferences("movodesk_ui_prefs", android.content.Context.MODE_PRIVATE) }
+    var autoOpenLinks by remember { mutableStateOf(uiPrefs.getBoolean("auto_open_links", false)) }
+    var clipSyncEnabled by remember { mutableStateOf(uiPrefs.getBoolean("pc_perm_clip", true)) }
+    var pendingDeleteItem by remember { mutableStateOf<ClipboardHistoryItem?>(null) }
+    androidx.compose.runtime.DisposableEffect(uiPrefs) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { sp, key ->
+            if (key == "auto_open_links") autoOpenLinks = sp.getBoolean("auto_open_links", false)
+            if (key == "pc_perm_clip") clipSyncEnabled = sp.getBoolean("pc_perm_clip", true)
+        }
+        uiPrefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { uiPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
 
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Phone, 1 = Desk
     var search by remember { mutableStateOf("") }
@@ -158,11 +176,33 @@ fun ClipboardHistoryScreen(
                 modifier = Modifier
                     .size(36.dp)
                     .clip(CircleShape)
+                    .background(if (clipSyncEnabled) liveGreen.copy(alpha = 0.22f) else cs.surfaceVariant)
+                    .border(1.dp, if (clipSyncEnabled) liveGreen.copy(alpha = 0.55f) else cs.outline.copy(alpha = 0.25f), CircleShape)
+                    .clickable {
+                        val next = !clipSyncEnabled
+                        clipSyncEnabled = next
+                        uiPrefs.edit().putBoolean("pc_perm_clip", next).putBoolean("auto_sync_clipboard", next).apply()
+                        Toast.makeText(context, if (next) "Clipboard Sync ON" else "Clipboard Sync OFF", Toast.LENGTH_SHORT).show()
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    ActionIcons.Reconnect,
+                    contentDescription = if (clipSyncEnabled) "Clipboard Sync ON" else "Clipboard Sync OFF",
+                    tint = if (clipSyncEnabled) liveGreen else cs.onSurfaceVariant,
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
                     .background(primary.copy(alpha = 0.14f))
                     .clickable { searchOpen = !searchOpen; if (!searchOpen) search = "" },
                 contentAlignment = Alignment.Center
             ) { Icon(ActionIcons.Search, contentDescription = "Search", tint = primary, modifier = Modifier.size(18.dp)) }
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(8.dp))
             Box(
                 modifier = Modifier
                     .size(36.dp)
@@ -198,6 +238,41 @@ fun ClipboardHistoryScreen(
                     }
                 )
             }
+        }
+
+        // Compact synced Auto-Open Copied Links toggle (OFF by default)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(cs.surface)
+                .border(1.dp, cs.outline.copy(alpha = 0.16f), RoundedCornerShape(14.dp))
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                Text(
+                    "Auto-Open Copied Links",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.onSurface
+                )
+                Text(
+                    if (autoOpenLinks) "Links open automatically in browser" else "Off — tap Open on notification only",
+                    fontSize = 10.5.sp,
+                    color = cs.onSurfaceVariant
+                )
+            }
+            androidx.compose.material3.Switch(
+                checked = autoOpenLinks,
+                onCheckedChange = { enabled ->
+                    autoOpenLinks = enabled
+                    uiPrefs.edit().putBoolean("auto_open_links", enabled).apply()
+                    onToggleAutoOpenLinks(enabled)
+                }
+            )
         }
 
         // Sleek Theme-Matched Underline Tabs
@@ -282,71 +357,115 @@ fun ClipboardHistoryScreen(
                             color = cs.surface,
                             modifier = Modifier.fillMaxWidth().border(1.dp, cs.outline.copy(alpha = 0.25f), RoundedCornerShape(16.dp))
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 11.dp, bottom = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 11.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Box(
-                                    modifier = Modifier.size(36.dp).clip(RoundedCornerShape(11.dp)).background(accent.copy(alpha = 0.15f)),
-                                    contentAlignment = Alignment.Center
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(if (activeTab == 0) ActionIcons.Phone else ActionIcons.Desktop, contentDescription = null, tint = accent, modifier = Modifier.size(17.dp))
-                                }
-                                Spacer(Modifier.width(10.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(item.text, fontSize = 13.5.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, color = cs.onSurface)
-                                    Spacer(Modifier.height(3.dp))
-                                    Text(DateUtils.getRelativeTimeSpanString(item.timestampMs).toString(), fontSize = 10.5.sp, color = cs.onSurfaceVariant)
+                                    Box(
+                                        modifier = Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(accent.copy(alpha = 0.15f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(if (activeTab == 0) ActionIcons.Phone else ActionIcons.Desktop, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+                                    }
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        val imgPath = item.imagePath
+                                        if (imgPath != null) {
+                                            val bmp = remember(imgPath) { BitmapFactory.decodeFile(imgPath) }
+                                            if (bmp != null) {
+                                                Image(
+                                                    bitmap = bmp.asImageBitmap(),
+                                                    contentDescription = "Clipboard image",
+                                                    contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(140.dp)
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                )
+                                            }
+                                        } else {
+                                            Text(item.text, fontSize = 13.5.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, color = cs.onSurface)
+                                        }
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(DateUtils.getRelativeTimeSpanString(item.timestampMs).toString(), fontSize = 10.5.sp, color = cs.onSurfaceVariant)
+                                    }
                                 }
                                 val firstUrl = remember(item.text) {
                                     Regex("""https?://[^\s<>"{}|\\^`\[\]]+""", RegexOption.IGNORE_CASE)
                                         .find(item.text)?.value?.trimEnd('.', ',', ')', ';')
                                 }
-                                if (firstUrl != null) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (firstUrl != null) {
+                                        Box(
+                                            modifier = Modifier.size(32.dp).clip(CircleShape).background(secondary.copy(alpha = 0.16f)).clickable {
+                                                runCatching {
+                                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(firstUrl)).apply {
+                                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    })
+                                                }.onFailure {
+                                                    Toast.makeText(context, "Could not open link", Toast.LENGTH_SHORT).show()
+                                                }
+                                            },
+                                            contentAlignment = Alignment.Center
+                                        ) { Icon(ActionIcons.ExternalLink, contentDescription = "Visit on phone", tint = secondary, modifier = Modifier.size(15.dp)) }
+                                        Spacer(Modifier.width(8.dp))
+                                        Box(
+                                            modifier = Modifier.size(32.dp).clip(CircleShape).background(primary.copy(alpha = 0.16f)).clickable {
+                                                if (!isConnected) {
+                                                    Toast.makeText(context, "Not connected to PC", Toast.LENGTH_SHORT).show()
+                                                } else {
+                                                    val ok = onSendTextToDesk("open_url:$firstUrl")
+                                                    Toast.makeText(context, if (ok) "Opening on PC browser..." else "Not connected to PC", Toast.LENGTH_SHORT).show()
+                                                }
+                                            },
+                                            contentAlignment = Alignment.Center
+                                        ) { Icon(ActionIcons.Desktop, contentDescription = "Open on PC", tint = primary, modifier = Modifier.size(15.dp)) }
+                                        Spacer(Modifier.width(8.dp))
+                                    }
                                     Box(
-                                        modifier = Modifier.size(32.dp).clip(CircleShape).background(secondary.copy(alpha = 0.16f)).clickable {
-                                            runCatching {
-                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(firstUrl)).apply {
-                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                })
-                                            }.onFailure {
-                                                Toast.makeText(context, "Could not open link", Toast.LENGTH_SHORT).show()
-                                            }
-                                        },
-                                        contentAlignment = Alignment.Center
-                                    ) { Icon(ActionIcons.ExternalLink, contentDescription = "Visit on phone", tint = secondary, modifier = Modifier.size(15.dp)) }
-                                    Spacer(Modifier.width(6.dp))
-                                    Box(
-                                        modifier = Modifier.size(32.dp).clip(CircleShape).background(primary.copy(alpha = 0.16f)).clickable {
-                                            if (!isConnected) {
-                                                Toast.makeText(context, "Not connected to PC", Toast.LENGTH_SHORT).show()
+                                        modifier = Modifier.size(32.dp).clip(CircleShape).background(primary.copy(alpha = 0.14f)).clickable {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            val imgPath = item.imagePath
+                                            if (imgPath != null) {
+                                                runCatching {
+                                                    val uri = androidx.core.content.FileProvider.getUriForFile(
+                                                        context,
+                                                        "${context.packageName}.fileprovider",
+                                                        java.io.File(imgPath)
+                                                    )
+                                                    cm?.setPrimaryClip(ClipData.newUri(context.contentResolver, "MovoDesk Image", uri))
+                                                    Toast.makeText(context, "Image copied", Toast.LENGTH_SHORT).show()
+                                                }.onFailure {
+                                                    Toast.makeText(context, "Could not copy image", Toast.LENGTH_SHORT).show()
+                                                }
                                             } else {
-                                                val ok = onSendTextToDesk("open_url:$firstUrl")
-                                                Toast.makeText(context, if (ok) "Opening on PC browser..." else "Not connected to PC", Toast.LENGTH_SHORT).show()
+                                                cm?.setPrimaryClip(ClipData.newPlainText("MovoDesk", item.text))
+                                                Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
                                             }
                                         },
                                         contentAlignment = Alignment.Center
-                                    ) { Icon(ActionIcons.Desktop, contentDescription = "Open on PC", tint = primary, modifier = Modifier.size(15.dp)) }
-                                    Spacer(Modifier.width(6.dp))
+                                    ) { Icon(ActionIcons.Copy, contentDescription = "Copy", tint = primary, modifier = Modifier.size(15.dp)) }
+                                    if (activeTab == 0) {
+                                        Spacer(Modifier.width(8.dp))
+                                        Box(
+                                            modifier = Modifier.size(32.dp).clip(CircleShape).background(liveGreen.copy(alpha = 0.14f)).clickable { sendWithFeedback(item.text) },
+                                            contentAlignment = Alignment.Center
+                                        ) { Icon(ActionIcons.ArrowUp, contentDescription = "Send", tint = liveGreen, modifier = Modifier.size(16.dp)) }
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Box(
+                                        modifier = Modifier.size(32.dp).clip(CircleShape).background(danger.copy(alpha = 0.16f)).clickable { pendingDeleteItem = item },
+                                        contentAlignment = Alignment.Center
+                                    ) { Icon(ActionIcons.Trash, contentDescription = "Delete", tint = danger, modifier = Modifier.size(15.dp)) }
                                 }
-                                Box(
-                                    modifier = Modifier.size(32.dp).clip(CircleShape).background(primary.copy(alpha = 0.14f)).clickable {
-                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                        cm?.setPrimaryClip(ClipData.newPlainText("MovoDesk", item.text))
-                                        Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
-                                    },
-                                    contentAlignment = Alignment.Center
-                                ) { Icon(ActionIcons.Copy, contentDescription = "Copy", tint = primary, modifier = Modifier.size(15.dp)) }
-                                Spacer(Modifier.width(6.dp))
-                                Box(
-                                    modifier = Modifier.size(32.dp).clip(CircleShape).background(liveGreen.copy(alpha = 0.14f)).clickable { sendWithFeedback(item.text) },
-                                    contentAlignment = Alignment.Center
-                                ) { Icon(ActionIcons.ArrowUp, contentDescription = "Send", tint = liveGreen, modifier = Modifier.size(16.dp)) }
-                                Spacer(Modifier.width(6.dp))
-                                Box(
-                                    modifier = Modifier.size(32.dp).clip(CircleShape).background(danger.copy(alpha = 0.14f)).clickable { ClipboardHistoryStore.deleteItem(isDesk = activeTab == 1, id = item.id) },
-                                    contentAlignment = Alignment.Center
-                                ) { Icon(ActionIcons.Trash, contentDescription = "Delete", tint = danger, modifier = Modifier.size(15.dp)) }
                             }
                         }
                     }
@@ -369,12 +488,11 @@ fun ClipboardHistoryScreen(
                     .background(primary.copy(alpha = 0.14f))
                     .border(1.dp, primary.copy(alpha = 0.4f), RoundedCornerShape(20.dp))
                     .clickable {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        val clip = cm?.primaryClip
-                        if (clip == null || clip.itemCount == 0) {
-                            Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
+                        if (!isConnected) {
+                            Toast.makeText(context, "Not connected to PC", Toast.LENGTH_SHORT).show()
                         } else {
-                            sendWithFeedback(clip.getItemAt(0).coerceToText(context)?.toString().orEmpty())
+                            val result = onPasteAndSend()
+                            Toast.makeText(context, result, Toast.LENGTH_SHORT).show()
                         }
                     }
                     .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -426,5 +544,38 @@ fun ClipboardHistoryScreen(
                 }
             }
         }
+    }
+
+    pendingDeleteItem?.let { delItem ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pendingDeleteItem = null },
+            title = { Text("Delete clipboard item?") },
+            text = { Text("Choose whether to remove this item only from your phone or from both devices.") },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        ClipboardHistoryStore.deleteItem(isDesk = activeTab == 1, id = delItem.id)
+                        if (isConnected) {
+                            if (delItem.imagePath != null && delItem.contentHash.isNotBlank()) {
+                                onSendTextToDesk("clip_delete_hash:${delItem.contentHash}")
+                            } else if (delItem.text.isNotBlank()) {
+                                onSendTextToDesk("clip_delete:${delItem.text}")
+                            } else if (delItem.contentHash.isNotBlank()) {
+                                onSendTextToDesk("clip_delete_hash:${delItem.contentHash}")
+                            }
+                        }
+                        pendingDeleteItem = null
+                    }
+                ) { Text("Delete for Both", color = danger) }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        ClipboardHistoryStore.deleteItem(isDesk = activeTab == 1, id = delItem.id)
+                        pendingDeleteItem = null
+                    }
+                ) { Text("Delete for Me") }
+            }
+        )
     }
 }
