@@ -79,21 +79,93 @@ public sealed class MdnsServiceAdvertiser : IDisposable
 
     public static IPAddress GetPrimaryLanIpv4()
     {
+        static bool IsLinkLocal(IPAddress addr)
+        {
+            var bytes = addr.GetAddressBytes();
+            return bytes.Length == 4 && bytes[0] == 169 && bytes[1] == 254;
+        }
+
+        static bool IsPrivateLan(IPAddress addr)
+        {
+            var bytes = addr.GetAddressBytes();
+            if (bytes.Length != 4) return false;
+            return bytes[0] == 192 && bytes[1] == 168 ||
+                   bytes[0] == 10 ||
+                   (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31);
+        }
+
+        static bool IsVirtualAdapter(NetworkInterface ni)
+        {
+            string combined = $"{ni.Name} {ni.Description}".ToLowerInvariant();
+            return combined.Contains("wsl") ||
+                   combined.Contains("hyper-v") ||
+                   combined.Contains("vethernet") ||
+                   combined.Contains("virtualbox") ||
+                   combined.Contains("vmware") ||
+                   combined.Contains("vmnet") ||
+                   combined.Contains("docker") ||
+                   combined.Contains("tailscale") ||
+                   combined.Contains("wireguard") ||
+                   combined.Contains("zerotier") ||
+                   combined.Contains("tap-") ||
+                   combined.Contains("vpn") ||
+                   combined.Contains("bluetooth") ||
+                   combined.Contains("npcap");
+        }
+
+        var candidates = new List<(IPAddress Addr, int Score)>();
         foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
         {
             if (ni.OperationalStatus != OperationalStatus.Up ||
-                ni.NetworkInterfaceType == NetworkInterfaceType.Loopback)
+                ni.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel)
             {
                 continue;
             }
-            var ip = ni.GetIPProperties().UnicastAddresses
-                .FirstOrDefault(a => a.Address.AddressFamily == AddressFamily.InterNetwork &&
-                                     !IPAddress.IsLoopback(a.Address));
-            if (ip is not null)
+
+            bool isVirtual = IsVirtualAdapter(ni);
+            var props = ni.GetIPProperties();
+            bool hasGateway = props.GatewayAddresses.Any(g =>
+                g.Address.AddressFamily == AddressFamily.InterNetwork &&
+                !g.Address.Equals(IPAddress.Any));
+
+            foreach (var ua in props.UnicastAddresses)
             {
-                return ip.Address;
+                var addr = ua.Address;
+                if (addr.AddressFamily != AddressFamily.InterNetwork ||
+                    IPAddress.IsLoopback(addr) ||
+                    IsLinkLocal(addr))
+                {
+                    continue;
+                }
+
+                int score = 0;
+                if (!isVirtual) score += 100;
+                if (hasGateway) score += 50;
+                if (ni.NetworkInterfaceType is NetworkInterfaceType.Wireless80211 or NetworkInterfaceType.Ethernet) score += 20;
+                if (IsPrivateLan(addr)) score += 10;
+                candidates.Add((addr, score));
             }
         }
+
+        if (candidates.Count > 0)
+        {
+            return candidates.OrderByDescending(c => c.Score).First().Addr;
+        }
+
+        // Fallback: ask Windows routing table for outbound local IP (sends zero packets).
+        try
+        {
+            using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            socket.Connect("8.8.8.8", 65530);
+            if (socket.LocalEndPoint is IPEndPoint ep &&
+                !IPAddress.IsLoopback(ep.Address) &&
+                !IsLinkLocal(ep.Address))
+            {
+                return ep.Address;
+            }
+        }
+        catch { }
+
         return IPAddress.Loopback;
     }
 
